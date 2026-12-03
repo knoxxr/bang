@@ -27,3 +27,8 @@ tap = "knoxxr/homebrew-tap"
 publish-jobs = ["homebrew"]
 # Whether to install an updater program
 install-updater = false
+
+# CI 실행 환경 지정 — GitHub가 macos-14 이미지를 지원 종료해 dist 0.32.0의 기본값(aarch64-apple-darwin → macos-14)이
+# "The configuration 'macos-14-arm64-us-default' is not supported"로 취소됨 (v0.51.0 첫 릴리스 시도에서 발견).
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
