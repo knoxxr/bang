@@ -6,8 +6,10 @@
 
 use std::collections::BTreeSet;
 
+/// 줄 끝은 \n으로 맞춘다 — Windows의 git은 \r\n으로 받는다.
 fn read(rel: &str) -> String {
-    std::fs::read_to_string(format!("{}/{rel}", env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    let text = std::fs::read_to_string(format!("{}/{rel}", env!("CARGO_MANIFEST_DIR")));
+    text.unwrap_or_else(|e| panic!("{rel}: {e}")).replace("\r\n", "\n")
 }
 
 fn builtins() -> Vec<&'static str> {

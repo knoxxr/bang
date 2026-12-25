@@ -285,20 +285,12 @@ fn blocks(data: &[u8], size: usize, big_endian: bool, mut f: impl FnMut(&[u8])) 
     tail.chunks_exact(size).for_each(f);
 }
 
-fn be32(b: &[u8]) -> u32 {
-    b.iter().fold(0, |n, &x| n << 8 | x as u32)
-}
-
-fn be64(b: &[u8]) -> u64 {
-    b.iter().fold(0, |n, &x| n << 8 | x as u64)
-}
-
 fn sha256(data: &[u8]) -> Vec<u8> {
     let mut h = H256;
     blocks(data, 64, true, |b| {
         let mut w = [0u32; 16];
-        for (x, c) in w.iter_mut().zip(b.chunks_exact(4)) {
-            *x = be32(c);
+        for (x, c) in w.iter_mut().zip(b.as_chunks().0) {
+            *x = u32::from_be_bytes(*c);
         }
         block256(&mut h, &w);
     });
@@ -343,7 +335,7 @@ pub fn pbkdf2<E>(
     key.resize(64, 0);
     let words = |b: &[u8]| {
         let mut w = [0u32; 16];
-        w.iter_mut().zip(b.chunks_exact(4)).for_each(|(x, c)| *x = be32(c));
+        w.iter_mut().zip(b.as_chunks().0).for_each(|(x, c)| *x = u32::from_be_bytes(*c));
         w
     };
     // 키를 섞은 뒤의 상태는 늘 같다 — 한 번만 구해 둔다
@@ -370,7 +362,7 @@ pub fn pbkdf2<E>(
         out.iter_mut().zip(&u).for_each(|(x, y)| *x ^= y);
     }
     let mut bytes = [0; 32];
-    bytes.chunks_exact_mut(4).zip(out).for_each(|(b, x)| b.copy_from_slice(&x.to_be_bytes()));
+    bytes.as_chunks_mut().0.iter_mut().zip(out).for_each(|(b, x)| *b = x.to_be_bytes());
     Ok(bytes)
 }
 
@@ -387,8 +379,8 @@ fn sha512(data: &[u8]) -> Vec<u8> {
     ];
     blocks(data, 128, true, |b| {
         let mut w = [0u64; 80];
-        for (i, c) in b.chunks_exact(8).enumerate() {
-            w[i] = be64(c);
+        for (x, c) in w.iter_mut().zip(b.as_chunks().0) {
+            *x = u64::from_be_bytes(*c);
         }
         for i in 16..80 {
             let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
@@ -416,8 +408,8 @@ fn sha1(data: &[u8]) -> Vec<u8> {
     let mut h: [u32; 5] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0];
     blocks(data, 64, true, |b| {
         let mut w = [0u32; 80];
-        for (i, c) in b.chunks_exact(4).enumerate() {
-            w[i] = be32(c);
+        for (x, c) in w.iter_mut().zip(b.as_chunks().0) {
+            *x = u32::from_be_bytes(*c);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
@@ -446,8 +438,8 @@ fn md5(data: &[u8]) -> Vec<u8> {
     let mut h: [u32; 4] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
     blocks(data, 64, false, |b| {
         let mut m = [0u32; 16];
-        for (i, c) in b.chunks_exact(4).enumerate() {
-            m[i] = be32(c).swap_bytes();
+        for (x, c) in m.iter_mut().zip(b.as_chunks().0) {
+            *x = u32::from_le_bytes(*c);
         }
         let mut v = h;
         for i in 0..64 {

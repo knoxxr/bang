@@ -38,7 +38,7 @@ pub fn install(root: &Arc<TaskCtl>) {
 
     extern "C" {
         fn signal(sig: i32, handler: usize) -> usize;
-        fn write(fd: i32, buf: *const u8, n: usize) -> isize;
+        fn write(fd: i32, buf: *const std::ffi::c_void, n: usize) -> isize;
         fn _exit(code: i32) -> !;
     }
     static PIPE: AtomicI32 = AtomicI32::new(-1);
@@ -52,7 +52,7 @@ pub fn install(root: &Arc<TaskCtl>) {
             if GOT.swap(sig, Ordering::SeqCst) != 0 {
                 _exit(128 + sig);
             }
-            write(PIPE.load(Ordering::SeqCst), &1, 1);
+            write(PIPE.load(Ordering::SeqCst), (&1u8 as *const u8).cast(), 1);
         }
     }
 

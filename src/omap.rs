@@ -117,11 +117,10 @@ pub(crate) fn hash_str(s: &str) -> u64 {
     let b = s.as_bytes();
     let sd = seed();
     let mut h = sd ^ M1;
-    let mut chunks = b.chunks_exact(16);
-    for c in &mut chunks {
+    let (chunks, rest) = b.as_chunks::<16>();
+    for c in chunks {
         h = fold(read_u64(&c[..8]) ^ sd ^ M2, read_u64(&c[8..]) ^ h);
     }
-    let rest = chunks.remainder();
     let (x, y) = if rest.len() > 8 { (read_u64(&rest[..8]), read_u64(&rest[8..])) } else { (read_u64(rest), 0) };
     h = fold(x ^ sd ^ M2, y ^ h);
     fold(h ^ M1, (b.len() as u64) ^ sd ^ M2) | 1
