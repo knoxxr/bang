@@ -261,7 +261,9 @@ fn cmd_run(args: &[String]) {
         process::exit(1);
     }
 
-    let _root = bang::task::enter(bang::limits::install(limits));
+    let root = bang::limits::install(limits);
+    bang::signals::install(&root);
+    let _root = bang::task::enter(root);
     run_vm_program(&prog, &source, path);
 }
 
@@ -294,8 +296,12 @@ fn run_vm_program(prog: &bang::ast::Program, source: &str, path: &str) {
             process::exit(1);
         }
     };
+    diagnostics::set_main(path, source, json_mode());
     let mut vm = bang::vm::Vm::new(out.global_count as usize, bang::vm::Output::Stdout);
     if let Err(e) = vm.run(out.main_fn) {
+        if let Some(code) = bang::signals::exit_code().filter(|_| e.fatal) {
+            process::exit(code);
+        }
         let (d, src) = diagnostics::runtime(&e, DIAG_FILE.get().map(|s| s.as_str()), source);
         emit(&d, &src);
         process::exit(1);

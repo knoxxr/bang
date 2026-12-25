@@ -135,12 +135,55 @@ pub(crate) fn b_input(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<Vm
         let _ = std::io::stdout().flush();
     }
     let mut line = String::new();
-    let n = std::io::stdin().read_line(&mut line).map_err(|e| RuntimeError::new(format!("input(): {e}"), span))?;
+    let n = read_line(&mut line).map_err(|e| {
+        let cancelled = crate::task::check_cancel().err();
+        cancelled.unwrap_or_else(|| RuntimeError::new(format!("input(): {e}"), span))
+    })?;
     // 입력 끝(EOF)은 nil — 빈 줄("")과 구별된다 (Phase 62, Ruby gets와 같음)
     if n == 0 {
         return Ok(VmValue::Nil);
     }
     Ok(VmValue::str(line.trim_end_matches('\n').trim_end_matches('\r').to_string()))
+}
+
+/// 표준 입력에서 한 줄. 터미널·파이프를 기다리는 동안에도 취소할 수 있다.
+#[cfg(unix)]
+fn read_line(line: &mut String) -> std::io::Result<usize> {
+    use std::io::{BufRead, BufReader, ErrorKind};
+    use std::os::fd::FromRawFd;
+    static STDIN: std::sync::Mutex<Option<BufReader<std::fs::File>>> = std::sync::Mutex::new(None);
+    let mut g = STDIN.lock().unwrap_or_else(|p| p.into_inner());
+    let r = g.get_or_insert_with(|| {
+        // Safety: 0번은 프로그램이 끝날 때까지 열려 있다. static은 버려지지 않으므로 닫지 않는다.
+        BufReader::with_capacity(1 << 16, unsafe { std::fs::File::from_raw_fd(0) })
+    });
+    let mut raw = Vec::new();
+    loop {
+        if r.buffer().is_empty() {
+            match crate::conn::wait_ready(&std::io::stdin(), false, None) {
+                // 보통 파일은 지켜볼 수 없지만(EPERM) 기다릴 일도 없다
+                Err(e) if e.kind() == ErrorKind::Interrupted => return Err(e),
+                _ => {}
+            }
+        }
+        let got = match r.fill_buf() {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            r => r?,
+        };
+        let end = got.iter().position(|b| *b == b'\n').map(|i| i + 1);
+        let n = end.unwrap_or(got.len());
+        raw.extend_from_slice(&got[..n]);
+        r.consume(n);
+        if end.is_some() || n == 0 {
+            *line = String::from_utf8(raw).map_err(|_| std::io::Error::other("입력이 UTF-8이 아님"))?;
+            return Ok(line.len());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn read_line(line: &mut String) -> std::io::Result<usize> {
+    std::io::stdin().read_line(line)
 }
 
 /// 55: print_err(...) → nil

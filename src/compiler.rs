@@ -2303,6 +2303,10 @@ impl Compiler {
                     default: param_defaults.get(i).and_then(|d| d.as_ref()).and_then(const_data),
                 })
                 .collect(),
+            rest: rest.as_ref().map(|(name, _)| {
+                let doc = param_docs.get(params.len()).cloned().flatten();
+                (name.clone(), ParamInfo { ty: rest_type.clone(), doc, default: None })
+            }),
             ret: f.ret_type.clone(),
         };
         let mut nodes = param_defaults.iter().flatten().map(Node::Expr).chain(body.stmts.iter().map(Node::Stmt));

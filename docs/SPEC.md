@@ -44,6 +44,7 @@ min max(인자 2개) exit assert`. 그 밖(리스트·맵·spawn·클로저·for
 ```
 
 `fn`·`type`·레코드 필드·매개변수 **바로 위 줄**의 `//` 주석은 그 선언의 설명으로도 쓰인다(`fn_info`·`schema`, 9.4).
+필드와 매개변수는 **같은 줄 끝**의 주석도 설명이 된다 (Phase 71): `port = 80, // 받을 포트`.
 
 줄바꿈을 포함한 블록 주석은 줄바꿈 하나로 취급된다(문장 종결 규칙 유지). 닫히지 않은
 블록 주석은 렉서 에러다.
@@ -213,7 +214,8 @@ print(s.get())     // 1 — 독립된 객체가 필요하면 make()를 다시 �
 - 매개변수가 여러 줄이면 줄 끝의 콤마는 있어도 없어도 된다.
 
 **화살표 함수** (Phase 68): `x => x * 2`, `(a, b = 1) => a + b`, `() => now_ms()`. 본문이 식 하나면 그 값이 반환값이고,
-`=> { … }`는 블록이다(`return`으로 돌려준다). 맵을 돌려주려면 괄호로 감싼다: `x => ({id: x})`.
+`=> { … }`는 블록이다(`return`으로 돌려준다). 단, `{` 바로 뒤가 `이름:`·`"키":`·`이름,`·`...`이면 블록일 수 없으므로 맵이다
+(Phase 71): `x => {id: x}`. 그 밖의 맵(`{x}`, `{}`, `{[k]: v}`)은 괄호로 감싼다: `x => ({x})`. match 갈래도 같다.
 `fn(x) { … }`와 같은 함수이고, 타입은 `(x: int) => x`처럼 괄호 안에 적는다(반환 타입은 `fn`으로만).
 
 **이름 있는 인자·나머지·펼치기** (Phase 68)
@@ -228,6 +230,7 @@ connect(...{port: 1, host: "a"})  // 맵 펼치기 = 이름 있는 인자
 
 - 모르는 이름, 두 번 준 매개변수, 빠진 매개변수는 `argument` 에러다(호출 대상을 알면 실행 전에 알린다).
 - `...이름`은 마지막 매개변수로 하나만 둘 수 있고, 남은 위치 인자를 리스트로 받는다. 타입은 `...xs: list[int]`.
+  이름으로 줄 때는 리스트로 준다: `connect("a", tags = ["x"])` (Phase 71).
 - 내장 함수는 이름 있는 인자를 받지 않는다(순서대로 넘긴다). 펼치기는 어느 함수에나 쓸 수 있다.
 
 **메서드 문법** (Phase 47): `x.f(a, b)`에서 `f`가 빌트인 이름이면
@@ -673,7 +676,7 @@ let fastest = race([() => ask(a), () => ask(b)])  // 먼저 성공한 것, 나�
 일어나지 않는다). 소켓 읽기를 그만둬도 연결은 그대로 쓸 수 있다. `proc_run`으로 띄운 프로세스는 종료시킨다(그 프로세스가
 따로 띄운 프로세스는 건드리지 않는다).
 
-**끊지 못하는 것**: `input()`, 파일 읽기·쓰기 하나, 오래 도는 내장 함수 호출 하나(큰 리스트의 `sort` 등). 끝난 뒤에 멈춘다.
+**끊지 못하는 것**: 파일 읽기·쓰기 하나, 오래 도는 내장 함수 호출 하나(큰 리스트의 `sort` 등). 끝난 뒤에 멈춘다.
 
 프로그램 전체에 거는 한도는 `--max-time`·`--max-memory`다(17.1).
 
@@ -839,7 +842,8 @@ try {
 ### 8.3 없는 맵 키 (Phase 48)
 
 맵에 없는 키를 읽으면(`m["k"]`, `m.k`) `key` 종류의 에러다 (이전에는 조용히 `nil`).
-없을 수도 있는 키는 명시적으로 다룬다: `get(m, k, 기본값)`, `has(m, k)`, `k in m`.
+없을 수도 있는 키는 명시적으로 다룬다: `get(m, k, 기본값)`, `has(m, k)`, `k in m`. `get`은 리스트에도 쓴다 — `get(xs, i, 기본값)`은
+범위를 벗어난 번호에서 기본값(생략하면 nil)을 준다.
 리스트 인덱스 범위 초과가 에러인 것과 같은 원칙이다 (헌법 7조 — 조용한 마법 금지).
 
 ### 8.4 진단 출력: 힌트와 JSON (Phase 65)
@@ -951,12 +955,14 @@ fn distance(
     to: str,
     unit: "km" | "mi" = "km",
 ) -> float { ... }
-let info = fn_info(distance)   // {name, doc, params: <JSON Schema>, returns: <JSON Schema>}
+let info = fn_info(distance)   // {name, doc, params: <JSON Schema>, rest, returns: <JSON Schema>}
 ```
 
 - `schema(T)`의 레코드에는 `additionalProperties: false`가 붙는다 — 값을 **만드는** 쪽(LLM의 구조화 출력 등)에는
   적힌 필드만 요구하고, **받는** 쪽(`validate`)은 더 있는 필드를 허용한다. 자기 자신을 가리키는 타입은 `$defs`/`$ref`로 쓴다.
 - `fn_info(f)`는 함수 위 주석을 설명으로, 매개변수 타입·주석·상수 기본값을 스키마로 돌려준다. LLM 도구 정의에 그대로 쓸 수 있다.
+  타입을 적지 않은 매개변수는 기본값의 타입을 적는다(안내용 — 호출할 때 검사하지는 않는다). `...나머지`는 배열로 들어가고
+  그 이름이 `rest`에 있다. 스키마에 맞는 맵 `m`은 `f(...m)`으로 그대로 부를 수 있다 (Phase 71).
 
 ---
 
@@ -1087,8 +1093,16 @@ print(r.headers["content-type"]) // 헤더 키는 소문자
 print(len(r.body))
 ```
 
-- `http_get(url[, headers[, options]])` → `{"status": int, "headers": map, "body": str}`. `http://`와 `https://`를 지원한다.
-- 리다이렉트는 따라가지 않는다 — `status`(301/302 등)와 `headers.location`을 그대로 돌려준다.
+- `http_get(url[, headers[, options]])` → `{"status": int, "headers": map, "body": str, "url": str}`. `http://`와 `https://`를
+  지원한다. `url`은 리다이렉트를 따라간 뒤의 주소다. 여러 번 온 헤더는 `, `로 잇는다(`set-cookie`는 줄바꿈으로).
+- **리다이렉트**는 10번까지 따라간다 (Phase 71 — 이전에는 따라가지 않았다). 넘으면 `io` 에러. 303과 POST의 301·302는 본문 없는
+  GET이 되고, 307·308은 그대로 다시 보낸다. 다른 서버로 넘어갈 때 `Authorization`·`Cookie`·`X-Api-Key`는 보내지 않는다.
+  옵션 `redirects: 0`이면 3xx를 그대로 돌려준다. 권한 모드에서는 옮겨 갈 곳마다 허가를 확인한다.
+- **연결 재사용** (Phase 71): 응답을 끝까지 받은 연결은 50초(서버가 `Keep-Alive: timeout`으로 더 짧게 알리면 그보다 먼저)까지
+  두었다가 같은 서버로 가는 다음 요청에 쓴다. 작업끼리도 나눠 쓴다. POST처럼 되풀이하면 안 되는 요청은 서버가 연결을
+  이어 쓰겠다고 밝혔거나 실제로 이어서 답한 연결에만 보낸다 — 끊긴 연결에 보내 두 번 처리되는 일이 없게 한다.
+- **프록시** (Phase 71): 환경 변수 `HTTPS_PROXY`·`HTTP_PROXY`·`ALL_PROXY`·`NO_PROXY`(소문자도)를 따른다. 이 컴퓨터(localhost)로
+  가는 요청은 거치지 않는다.
 - 4xx/5xx는 에러가 아니라 `status`로 돌려준다. 연결 실패·TLS 실패는 catch 가능한 `io` 에러, 대기 시간 초과는 `timeout` 에러다.
 - `Transfer-Encoding: chunked`와 `Content-Length`를 처리한다. 본문이 `Content-Length`·chunked 경계보다 먼저
   끊기면 `io` 에러다 (Phase 63 — 이전에는 대기 시간이 지나거나 연결이 끊기면 **잘린 본문을 조용히 돌려주었다**).
@@ -1103,12 +1117,10 @@ TLS 의존성이 빠지고 `https://` 요청은 "https를 지원하지 않음" �
 옵션은 없다.
 
 **한계 (반드시 인지)**:
-- 루트 인증서는 바이너리에 내장된 Mozilla 목록(webpki-roots)만 쓴다. OS 인증서 저장소를 읽지 않으므로,
-  **사내 프록시처럼 자체 인증 기관(CA)을 쓰는 환경에서는 https 접속이 실패한다.**
-  내장 목록은 bang을 새로 빌드해야 갱신된다.
-- (Phase 52 이전 한계였던 "GET만, 헤더 지정 불가"는 아래 12.1로 해소.)
-- `body`는 `str`이다 — UTF-8이 아닌 응답은 `�`로 대체된다(11장 한계 참고).
-- 클라이언트 인증서(mTLS), 프록시, HTTP/2는 지원하지 않는다.
+- 루트 인증서는 바이너리에 내장된 Mozilla 목록(webpki-roots)이다. OS 인증서 저장소는 읽지 않는다. 자체 인증 기관(CA)을 쓰는
+  사내 환경에서는 환경 변수 `SSL_CERT_FILE`에 PEM 파일을 주면 내장 목록에 **더해** 믿는다 (Phase 71).
+- `body`는 `str`이다 — UTF-8이 아닌 응답은 `�`로 대체된다. 바이트 그대로 받으려면 옵션 `bytes: true`나 `save_to`.
+- 클라이언트 인증서(mTLS), HTTP/2, 압축(gzip)은 지원하지 않는다(압축해서 보내 달라고 요청하지 않는다).
 
 ### 12.1 POST와 일반 요청 (Phase 52)
 
@@ -1126,7 +1138,6 @@ let r = http_request("PUT", url, bytes_from_str("raw"), {"Content-Type": "text/c
 - headers: str 값의 맵. 같은 이름(대소문자 무시)을 주면 기본값(User-Agent·Accept·Content-Type) 대신 쓰인다.
   `Host`·`Connection`·`Content-Length`는 bang이 정하며 무시된다. 헤더 이름은 영숫자·`-`·`_`만,
   값에 줄바꿈이 있으면 `value` 에러(헤더 주입 방지). 메서드는 대문자 영문만(`value` 에러).
-- 나머지 한계(리다이렉트 안 따라감, body는 str, 사내 CA·프록시·HTTP/2 미지원)는 `http_get`과 같다.
 
 ### 12.2 옵션: 대기 시간과 줄 단위 스트리밍 (Phase 63)
 
@@ -1136,9 +1147,12 @@ let r = http_request("PUT", url, bytes_from_str("raw"), {"Content-Type": "text/c
 | 키 | 값 | 뜻 |
 |---|---|---|
 | `timeout_ms` | 0 이상의 int (기본 10000, 0 = 무제한) | 연결·요청 전송·응답 읽기 **각각**의 대기 상한. 스트리밍에서는 "다음 데이터가 올 때까지"의 상한이다 |
+| `redirects` | 0~100 (기본 10) | 따라갈 리다이렉트 수. 0이면 3xx를 그대로 돌려준다 (Phase 71) |
+| `bytes` | `true` | `body`를 문자열이 아니라 `bytes`로 돌려준다 (Phase 71) |
+| `save_to` | 파일 경로 | **2xx** 본문을 메모리에 모으지 않고 받는 대로 파일에 쓴다. `body`는 `nil` (Phase 71) |
 | `on_line` | 함수 `fn(line)` | **2xx** 응답 본문을 받는 대로 줄 단위로 넘긴다(줄 끝 `\n`·`\r\n` 제거, 마지막에 줄바꿈 없는 조각도 넘김). 결과의 `body`는 `nil` |
 
-- 모르는 키나 잘못된 타입은 조용히 무시하지 않고 `argument` 에러다.
+- 모르는 키나 잘못된 타입은 조용히 무시하지 않고 `argument` 에러다. `bytes`·`save_to`·`on_line`은 함께 쓸 수 없다.
 - `on_line` 콜백은 요청을 부른 작업 안에서 동기로 실행된다(새 작업·스레드 없음). 붙잡은 변수를 바꿔 결과를 모으면 된다.
   콜백이 정확히 `false`를 돌려주면 그 자리에서 수신을 멈추고 연결을 닫는다(정상 반환). 콜백이 던진 값은 요청 밖의
   `catch`에 그대로 도착한다.
@@ -1387,3 +1401,118 @@ SQLite가 실행 파일 안에 들어 있다(`sqlite` cargo 기능, 기본 켜�
   읽을 때 형식의 공백은 0개 이상의 공백과 맞는다. 없는 날짜(2월 30일)는 `value` 에러다.
 - 시간대는 `"+09:00"` 꼴의 고정 시차만 받는다. 지역 이름(`Asia/Seoul`)과 서머타임은 지원하지 않는다.
 - `random`·`random_int`는 빠른 난수다. 추측되면 안 되는 값은 `random_bytes`·`uuid`로 만든다.
+
+---
+
+## 21. HTTP 서버 (Phase 71)
+
+```bang
+fn handle(req) {
+    if req.path == "/" { return "안녕하세요" }
+    return {status: 404, body: {error: "없는 경로"}}
+}
+http_serve("127.0.0.1:8080", handle, {on_listen: addr => print("http://" + addr)})
+```
+
+`http_serve(addr, handler[, options])`는 취소되거나 종료 신호를 받을 때까지 요청을 처리한다. 포트를 `0`으로 주면 빈 포트를
+고른다 — 실제 주소는 `on_listen`이 받는다.
+
+**실행 모델**: 이벤트 루프 하나가 모든 연결을 지켜보며 요청을 끝까지 받은 뒤, 요청마다 새 작업에서 `handler`를 부른다. 처리기는
+평범한 함수라 그 안에서 기다려도(`sleep`, `http_get`, DB) 다른 요청을 막지 않는다. 요청을 다 보내지 않은 연결과 놀고 있는
+연결은 스레드를 차지하지 않는다. **요청마다 독립된 작업**이므로 `spawn`과 같은 격리 규칙을 따른다: 처리기가 바꾼 변수는 그
+요청에만 보인다. 요청 사이의 상태는 데이터베이스·채널·파일에 둔다.
+
+**요청** — 맵 하나:
+
+| 키 | 값 |
+|---|---|
+| `method` | `"GET"` … |
+| `path` | `%` 표기를 푼 경로 (`"/users/김"`) |
+| `query` | 물음표 뒤를 푼 맵 (`{q: "a b"}`) |
+| `headers` | 이름은 소문자. 여러 번 온 헤더는 `, `로 잇는다 |
+| `body` · `body_bytes` | 본문을 `str`로 / `bytes`로 |
+| `url` | 요청 줄의 주소 그대로 (`"/users/%EA%B9%80?q=a+b"`) |
+| `peer` | 상대 주소 `"127.0.0.1:53122"` |
+
+**응답** — 처리기가 돌려준 값:
+
+| 값 | 응답 |
+|---|---|
+| `str` | 200 `text/plain; charset=utf-8` |
+| `bytes` | 200 `application/octet-stream` |
+| `list` | 200 JSON |
+| `nil` | 204 |
+| `map` | `{status, headers, body}` 또는 `{status, headers, file}` (모두 생략 가능) |
+
+- 맵은 **언제나** 응답의 명세다. JSON으로 보낼 맵은 `{body: 맵}`에 넣는다. 다른 키가 있으면 `argument` 에러 — 데이터 맵의
+  `status` 같은 필드가 우연히 응답으로 읽히는 일이 없다. `body`는 `str`·`bytes`·`list`·`map`·함수·`nil`, 수나 bool은 에러다.
+- `headers`의 값이 리스트면 헤더를 여러 줄로 보낸다(`"Set-Cookie": [a, b]`). 줄바꿈이 든 헤더는 에러다. `Content-Length`·
+  `Transfer-Encoding`·`Connection`은 서버가 정한다(`Connection: close`만 뜻대로 된다).
+- `file: 경로`는 파일을 메모리에 올리지 않고 보낸다. 종류는 확장자로 정하고, `ETag`/`If-None-Match`(304)와 한 구간 `Range`(206)를
+  처리한다. 경로를 검사하는 것은 처리기의 몫이다(`std/http`의 `files`가 해 준다).
+- `body`가 함수면 `fn(out)`으로 부른다. `send(out, 조각)`이 바로 상대에게 간다(chunked) — 큰 응답과 SSE. `out`은 보내기만 할 수 있는
+  채널이고, 상대가 끊으면 `send`가 에러가 되어 함수가 끝난다. 중간에 실패하면 끝 표시 없이 연결을 끊어 상대가 알게 한다.
+- `HEAD`는 처리기가 GET처럼 답해도 본문을 보내지 않는다.
+- 처리기의 에러는 500이 되고, 자세한 내용은 **상대에게 알리지 않고** stderr에 위치와 함께 쓴다.
+
+**옵션**
+
+| 키 | 기본값 | 뜻 |
+|---|---|---|
+| `on_listen` | | 요청을 받기 시작할 때 부르는 `fn(주소)` |
+| `max_body` | 10485760 | 본문 상한(바이트). 넘으면 413 |
+| `concurrency` | 256 | 동시에 처리할 요청 수. 넘으면 줄을 선다 |
+| `timeout_ms` | 0 (없음) | 처리기 하나의 시한. 넘으면 처리기를 취소하고 503 |
+| `read_timeout_ms` | 30000 | 요청 하나를 다 받을 때까지의 시한. 넘으면 408 |
+| `idle_timeout_ms` | 60000 | 다음 요청을 기다리는 시한 |
+| `grace_ms` | 10000 | 멈출 때 처리 중인 요청을 기다리는 시간 |
+
+**멈춤**: 취소(`cancel`·`timeout`·종료 신호)되면 새 연결을 받지 않고, 처리 중인 요청이 끝나기를 `grace_ms`까지 기다린 뒤 남은 것을
+취소하고 돌아온다(`cancelled` 에러).
+
+**안전**: 헤더 64KB 상한, `Content-Length`와 `Transfer-Encoding`이 함께 오거나 서로 다른 `Content-Length`가 오는 등 본문의 경계가
+모호한 요청은 400으로 거절한다(request smuggling 방지).
+
+**한계**: HTTP/1.1만 한다. TLS·HTTP/2·압축은 앞에 두는 리버스 프록시(nginx, Caddy 등)에 맡긴다. WebSocket은 없다 — 서버에서
+보내는 흐름은 SSE로 한다. 요청 본문은 처리기를 부르기 전에 모두 메모리에 받는다.
+
+`serve_event`(6.4-3)는 요청·응답을 문자열로 직접 다루는 이전 방식이고 그대로 남아 있다. 새 코드는 `http_serve`를 쓴다.
+
+## 22. 표준 모듈 `std/*` (Phase 71)
+
+실행 파일에 들어 있는 bang 모듈이다. 설치나 네트워크 없이, 권한 모드에서도 쓸 수 있다. 소스는 `src/std/*.bang`.
+`import("std/이름")`으로 쓰고, `std/`로 시작하는 이름은 이 모듈들의 것이다(없는 이름은 `import` 에러).
+
+### 22.1 `std/http`
+
+| 이름 | 뜻 |
+|---|---|
+| `router({"GET /users/{id}": fn(req), …})` | 라우트 맵 → 처리기. `{이름}`은 한 칸, 끝의 `{이름...}`은 나머지 전부 → `req.params`. 글자가 정해진 쪽이 먼저 맞는다. 404·405(`Allow`)·`HEAD`·`OPTIONS`를 처리한다 |
+| `prefix(경로, 라우트맵)` | 라우트마다 앞에 붙인 맵: `router({...prefix("/api", api), ...pages})` |
+| `json(값[, status])` `html(글[, status])` `redirect(url[, status])` | 응답 만들기 |
+| `sse(fn(보내기))` | Server-Sent Events: `보내기(데이터[, 이벤트 이름])` |
+| `error(status[, message])` | `throw http.error(404, "없음")` → `{"error": "없음"}` 404 (`router` 안에서) |
+| `body(req[, 타입])` | JSON 본문을 읽고 타입을 확인한다. 잘못되면 400 |
+| `cookies(req)` `cookie(이름, 값[, max_age, …])` | 쿠키 읽기 / `Set-Cookie` 값 (기본 `HttpOnly; Secure; SameSite=Lax`) |
+| `files(디렉터리)` | 파일을 보내는 처리기. `..`와 숨은 파일은 404 |
+| `escape(값)` | HTML에 넣을 글을 안전하게 |
+| `logged(처리기)` `cors(처리기[, origin])` `with_headers(응답, 헤더)` | 감싸는 함수(미들웨어)는 처리기를 받아 처리기를 돌려주는 함수일 뿐이다 |
+| `with_server(처리기, fn(base))` | 빈 포트에 띄워 시험하고 멈춘다 |
+| `retry(fn[, 횟수, 간격ms])` | 네트워크 에러·429·5xx면 간격을 늘려 다시 한다 (`retry-after`를 따른다) |
+
+### 22.2 `std/cli`
+
+`cli.run(f)`는 함수 하나를, `cli.run({이름: f, …})`는 하위 명령들을 명령줄 도구로 만든다. 이름·타입·기본값·설명은 `fn_info`에서 읽는다.
+기본값이 없는 매개변수는 자리로, 있는 것은 `--이름 값`으로 받는다(`bool`은 `--이름`/`--no-이름`, 리스트는 되풀이). 돌려준 값이 `nil`이
+아니면 출력한다(맵·리스트는 JSON). `--help`를 만들어 주고, 잘못 부르면 까닭과 사용법을 stderr에 쓰고 종료 코드 2로 끝난다.
+
+### 22.3 `std/log`
+
+`log.debug·info·warn·error(메시지[, 항목맵])`이 stderr에 한 줄씩 쓴다. `log.with(항목맵)`은 그 항목이 늘 붙는 기록기.
+환경 변수 `LOG_LEVEL`(debug·info·warn·error·off, 기본 info)과 `LOG_FORMAT`(text·json)을 따른다.
+
+## 23. 종료 신호 (Phase 71)
+
+`bang run`은 Ctrl-C(SIGINT)와 SIGTERM을 받으면 프로그램을 **취소**한다(6장의 취소와 같다): 기다리던 일이 깨어나고, `finally`가
+실행되고, 서버는 처리 중인 요청을 마친 뒤 멈춘다. 종료 코드는 128 + 신호 번호(130, 143). 신호를 한 번 더 받으면 바로 끝난다.
+`input()`도 기다리는 중에 취소할 수 있다(Unix).

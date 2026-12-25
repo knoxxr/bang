@@ -136,7 +136,12 @@ pub struct BangChannel {
     writable: Condvar,
     /// None = 무제한
     capacity: Option<usize>,
+    /// 있으면 쌓지 않고 바로 넘긴다 (HTTP 응답 본문을 흘려 보낼 때)
+    sink: Option<Box<Sink>>,
 }
+
+/// 채널에 보낸 값을 받는 함수.
+pub type Sink = dyn Fn(VmValue) -> Result<(), RuntimeError> + Send + Sync;
 
 impl fmt::Debug for BangChannel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -168,7 +173,13 @@ impl BangChannel {
             readable: Condvar::new(),
             writable: Condvar::new(),
             capacity,
+            sink: None,
         }
+    }
+
+    /// 보내기만 할 수 있는 채널: 보낸 값은 보낸 쪽 스레드에서 바로 f로 간다.
+    pub fn to_sink(f: Box<Sink>) -> Self {
+        Self { sink: Some(f), ..Self::new(None) }
     }
 
     fn lock(&self) -> MutexGuard<'_, ChannelState> {
@@ -178,6 +189,10 @@ impl BangChannel {
     /// 보내기. 용량이 정해진 채널이 가득 차면 자리가 날 때까지 기다린다.
     pub fn send(self: &Arc<Self>, value: VmValue) -> Result<(), RuntimeError> {
         let mut g = self.lock();
+        if let Some(f) = self.sink.as_ref().filter(|_| !g.closed) {
+            drop(g);
+            return f(value);
+        }
         if let Some(cap) = self.capacity {
             if g.queue.len() >= cap && !g.closed {
                 drop(g);
@@ -203,6 +218,9 @@ impl BangChannel {
 
     /// 값이 올 때까지 기다려 받는다. 닫히고 비었으면 None.
     pub fn recv(self: &Arc<Self>) -> Result<Option<VmValue>, RuntimeError> {
+        if self.sink.is_some() {
+            return Err(RuntimeError::no_span("보내기만 할 수 있는 채널"));
+        }
         match self.try_recv() {
             TryRecv::Value(v) => return Ok(Some(v)),
             TryRecv::Closed => return Ok(None),

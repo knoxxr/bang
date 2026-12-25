@@ -248,11 +248,13 @@ pub struct Token {
     pub span: Span,
     /// 바로 윗줄(들)에 홀로 있는 `//` 주석 — 함수·타입·필드·매개변수의 설명이 된다 (Phase 68)
     pub doc: Option<Box<str>>,
+    /// 같은 줄에서 바로 뒤에 붙은 `//` 주석 — 필드·매개변수의 설명이 된다 (Phase 71)
+    pub tail: Option<Box<str>>,
 }
 
 impl Token {
     pub fn new(kind: TokenKind, span: Span) -> Self {
-        Self { kind, span, doc: None }
+        Self { kind, span, doc: None, tail: None }
     }
 }
 

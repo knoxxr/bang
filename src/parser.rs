@@ -223,6 +223,16 @@ impl Parser {
         self.tokens[self.pos].doc.as_deref().map(str::to_string)
     }
 
+    /// 방금 읽은 항목과 같은 줄에 붙은 주석 (구분자 뒤에 있어도 된다).
+    fn tail_doc(&self) -> Option<String> {
+        for t in self.tokens[..self.pos].iter().rev() {
+            if t.tail.is_some() || !matches!(t.kind, TokenKind::Newline | TokenKind::Comma) {
+                return t.tail.as_deref().map(str::to_string);
+            }
+        }
+        None
+    }
+
     /// 나열의 구분자: 콤마 또는 줄바꿈 (여러 개여도 됨). 없으면 false.
     fn separator(&mut self) -> bool {
         let before = self.pos;
@@ -669,6 +679,7 @@ impl Parser {
             if is_rest {
                 out.rest = Some((name, ty));
                 self.eat(&TokenKind::Comma);
+                out.docs.push(doc.or_else(|| self.tail_doc()));
                 if !matches!(self.peek(), TokenKind::RParen) {
                     self.error_at(name_span, "나머지 매개변수 `...이름`은 맨 끝에만 둘 수 있습니다");
                     return None;
@@ -682,8 +693,9 @@ impl Parser {
             out.names.push(name);
             out.types.push(ty);
             out.defaults.push(default);
-            out.docs.push(doc);
-            if !self.eat(&TokenKind::Comma) {
+            let more = self.eat(&TokenKind::Comma);
+            out.docs.push(doc.or_else(|| self.tail_doc()));
+            if !more {
                 break;
             }
         }
@@ -812,8 +824,10 @@ impl Parser {
             if fields.iter().any(|f| f.name == name) {
                 self.error_at(at, &format!("필드 '{name}'이(가) 두 번 나왔습니다"));
             }
+            let more = self.separator();
+            let doc = doc.or_else(|| self.tail_doc());
             fields.push(RecordField { name, optional, ty, doc });
-            if !self.separator() {
+            if !more {
                 break;
             }
         }
@@ -1272,6 +1286,17 @@ impl Parser {
     }
 
     /// `x => 식`, `(a, b) => 식`, `() => { 문장들 }` (Phase 68)
+    /// `=>` 뒤의 `{`가 블록일 수 없는 맵인가: `{이름: …`, `{"키": …`, `{1: …`, `{이름, …`, `{...`.
+    fn at_map_literal(&self) -> bool {
+        let first = (1..).find(|n| !matches!(self.peek_n(*n), TokenKind::Newline)).unwrap_or(1);
+        match self.peek_n(first) {
+            TokenKind::Ellipsis => true,
+            TokenKind::Ident(_) => matches!(self.peek_n(first + 1), TokenKind::Colon | TokenKind::Comma),
+            TokenKind::Str(_) | TokenKind::Int(_) => matches!(self.peek_n(first + 1), TokenKind::Colon),
+            _ => false,
+        }
+    }
+
     #[inline(never)]
     fn parse_arrow(&mut self, span: Span) -> Option<Expr> {
         let params = if self.eat(&TokenKind::LParen) {
@@ -1283,7 +1308,7 @@ impl Parser {
             Params { names: vec![name], types: vec![None], defaults: vec![None], docs: vec![None], rest: None }
         };
         self.expect(&TokenKind::FatArrow)?;
-        let body = if matches!(self.peek(), TokenKind::LBrace) {
+        let body = if matches!(self.peek(), TokenKind::LBrace) && !self.at_map_literal() {
             self.parse_block()?
         } else {
             let e = self.parse_expr()?;
@@ -1347,7 +1372,7 @@ impl Parser {
     fn parse_arm_body(&mut self) -> Option<Block> {
         let span = self.peek_span();
         let kind = match self.peek() {
-            TokenKind::LBrace => return self.parse_block(),
+            TokenKind::LBrace if !self.at_map_literal() => return self.parse_block(),
             TokenKind::Break => {
                 self.advance();
                 StmtKind::Break

@@ -247,7 +247,7 @@ for bad in [{{"timeout": 1}}, {{"timeout_ms": -1}}, {{"on_line": 3}}, "x"] {{
     assert_eq!(
         out,
         "[line 0, line 1]\nline 0\n429 {\"error\": \"rate limited\"}\n\
-         argument http_request(): 알 수 없는 옵션 'timeout' (가능: timeout_ms, on_line)\n\
+         argument http_request(): 알 수 없는 옵션 'timeout' (가능: timeout_ms, redirects, on_line, bytes, save_to)\n\
          argument http_request(): timeout_ms는 0 이상의 int여야 함 (0 = 무제한), -1 발견\n\
          argument http_request(): on_line은 함수여야 함, Int 발견\n\
          argument http_request(): options는 Map이어야 함, Str 발견\n"

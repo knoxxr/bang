@@ -154,6 +154,11 @@ pub(crate) fn b_format_time(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res
         Some(v) => str_arg("format_time", v, span)?,
     };
     let offset = offset_arg("format_time", args.get(2), span)?;
+    format(ms, fmt, offset).map(VmValue::str).map_err(|c| unknown_code("format_time", c, span))
+}
+
+/// 시차는 분. 모르는 형식 글자면 그 글자를 돌려준다.
+pub(crate) fn format(ms: i64, fmt: &str, offset: i64) -> Result<String, Option<char>> {
     let local = ms.saturating_add(offset * 60_000);
     let (days, t) = (local.div_euclid(DAY), local.rem_euclid(DAY));
     let (y, mo, d) = civil(days);
@@ -185,11 +190,11 @@ pub(crate) fn b_format_time(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res
             Some('u') => (weekday + 1).to_string(),
             Some('s') => ms.div_euclid(1000).to_string(),
             Some('%') => "%".to_string(),
-            c => return Err(unknown_code("format_time", c, span)),
+            c => return Err(c),
         };
         out.push_str(&piece);
     }
-    Ok(VmValue::str(out))
+    Ok(out)
 }
 
 /// 읽는 중인 날짜·시각.

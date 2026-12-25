@@ -71,8 +71,10 @@ pub struct Lexer {
     /// 줄 맨 앞에서 시작한 `//` 주석들 (이어진 줄은 한 덩어리)과 마지막 주석의 줄 번호
     doc: Vec<String>,
     doc_line: usize,
-    /// 마지막으로 낸 토큰의 줄 (그 줄의 뒤에 붙은 주석은 설명이 아니다)
+    /// 마지막으로 낸 토큰의 줄
     token_line: usize,
+    /// 그 줄의 뒤에 붙은 주석
+    tail: Option<Box<str>>,
 }
 
 impl Lexer {
@@ -88,6 +90,7 @@ impl Lexer {
             doc: Vec::new(),
             doc_line: 0,
             token_line: 0,
+            tail: None,
         }
     }
 
@@ -122,6 +125,10 @@ impl Lexer {
                     false
                 }
             };
+
+            if let (Some(text), Some(last)) = (self.tail.take(), tokens.last_mut()) {
+                last.tail = Some(text);
+            }
 
             // 줄바꿈 처리
             if comment_nl || (!self.is_at_end() && self.peek() == '\n') {
@@ -304,9 +311,11 @@ impl Lexer {
                 while !self.is_at_end() && self.peek() != '\n' {
                     self.advance();
                 }
-                if self.token_line != self.line {
-                    let text: String = self.source[start..self.pos].iter().collect();
-                    let text = text.trim_start_matches('/');
+                let text: String = self.source[start..self.pos].iter().collect();
+                let text = text.trim_start_matches('/');
+                if self.token_line == self.line {
+                    self.tail = Some(text.trim()).filter(|t| !t.is_empty()).map(Into::into);
+                } else {
                     if self.doc_line + 1 != self.line {
                         self.doc.clear();
                     }

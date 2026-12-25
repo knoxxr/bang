@@ -152,8 +152,10 @@ fn attend(
         let over = over.clone();
         background(move || feed(pipe, input, &over));
     }
-    let out = pump(child.stdout.take());
-    let err = pump(child.stderr.take());
+    // 줄마다 처리할 때만 처리하는 속도에 맞춰 읽는다. 모으기만 하는 쪽은 한도 없이 읽어 둔다 —
+    // stdout을 기다리는 동안 stderr가 차서 자식이 멈추면 서로 기다리게 된다.
+    let out = pump(child.stdout.take(), on_line.map(|_| 16));
+    let err = pump(child.stderr.take(), None);
     let mut text = Vec::new();
     match on_line {
         None => gather(&out, &mut text)?,
@@ -188,8 +190,8 @@ fn attend(
 }
 
 /// 파이프를 읽어 채널로 보낸다. 받는 쪽이 느리면 자식이 기다린다.
-fn pump(pipe: Option<impl Read + Send + 'static>) -> Arc<BangChannel> {
-    let ch = Arc::new(BangChannel::new(Some(16)));
+fn pump(pipe: Option<impl Read + Send + 'static>, limit: Option<usize>) -> Arc<BangChannel> {
+    let ch = Arc::new(BangChannel::new(limit));
     let to = ch.clone();
     background(move || {
         let mut buf = vec![0; 1 << 16];

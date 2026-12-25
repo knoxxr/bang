@@ -1,0 +1,55 @@
+// 할 일 목록 API — 라우터·타입 검사·SQLite·동시 처리·정상 종료가 모두 들어 있는 작은 서비스.
+//
+//   bang examples/web_api.bang                       # http://127.0.0.1:8080
+//   bang examples/web_api.bang --port 9000 --db todo.db
+//   curl -d '{"title": "우유 사기"}' http://127.0.0.1:8080/todos
+//
+// Ctrl-C를 누르면 처리 중인 요청을 마저 끝내고 멈춘다.
+
+let http = import("std/http")
+let cli = import("std/cli")
+let log = import("std/log")
+
+// 새 할 일
+type NewTodo = {
+    title: str, // 할 일의 내용
+    done?: bool,
+}
+
+fn make_app(db) {
+    db_exec(db, "CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY, title TEXT NOT NULL, done INTEGER NOT NULL)")
+
+    fn load(id) {
+        let rows = db_query(db, "SELECT id, title, done FROM todos WHERE id = ?", [id])
+        if len(rows) == 0 { throw http.error(404, f"{id}번 할 일이 없음") }
+        return {...rows[0], done: rows[0].done == 1}
+    }
+
+    return http.router({
+        "GET /todos": fn(req) {
+            let rows = db_query(db, "SELECT id, title, done FROM todos WHERE title LIKE ? ORDER BY id", [f"%{get(req.query, "q", "")}%"])
+            return rows.map(r => {...r, done: r.done == 1})
+        },
+        "POST /todos": fn(req) {
+            let t = http.body(req, NewTodo)
+            let made = db_exec(db, "INSERT INTO todos (title, done) VALUES (?, ?)", [t.title, t.done ?? false])
+            return http.json(load(made.last_id), 201)
+        },
+        "GET /todos/{id}": req => http.json(load(req.params.id)),
+        "DELETE /todos/{id}": fn(req) {
+            load(req.params.id)
+            db_exec(db, "DELETE FROM todos WHERE id = ?", [req.params.id])
+        }
+    })
+}
+
+// 할 일 목록 API를 띄운다.
+fn main(
+    port = 8080, // 받을 포트
+    db = ":memory:", // 데이터베이스 파일
+) {
+    let app = make_app(db_open(db))
+    http_serve(f"127.0.0.1:{port}", http.logged(app), {on_listen: addr => log.info("서버 시작", {url: "http://" + addr})})
+}
+
+cli.run(main)

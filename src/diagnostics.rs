@@ -119,7 +119,7 @@ fn frame_json(t: &TraceFrame) -> String {
 /// 런타임 에러의 진단과 그 소스: import한 모듈 안에서 난 에러면 그 모듈 파일을 쓴다.
 pub fn runtime(e: &RuntimeError, main_file: Option<&str>, main_source: &str) -> (Diagnostic, String) {
     let (file, src) = match &e.file {
-        Some(path) => (Some(path.to_string()), std::fs::read_to_string(path.as_ref()).unwrap_or_default()),
+        Some(path) => (Some(path.to_string()), crate::module::source_of(path)),
         None => (main_file.map(String::from), main_source.to_string()),
     };
     let mut d =
@@ -129,6 +129,25 @@ pub fn runtime(e: &RuntimeError, main_file: Option<&str>, main_source: &str) -> 
         d.trace = e.trace.clone();
     }
     (d, src)
+}
+
+/// 실행 중인 메인 프로그램: (파일, 소스, JSON으로 알릴지). CLI가 실행 전에 한 번 정한다.
+static MAIN: std::sync::OnceLock<(Option<String>, String, bool)> = std::sync::OnceLock::new();
+
+pub fn set_main(file: &str, source: &str, json: bool) {
+    let _ = MAIN.set((Some(file.to_string()), source.to_string(), json));
+}
+
+/// 프로그램을 끝내지 않는 런타임 에러를 stderr에 알린다 (서버가 요청을 처리하다 난 에러 등).
+pub fn report(e: &RuntimeError, context: &str) {
+    let (file, source, json) = MAIN.get().map_or((None, "", false), |(f, s, j)| (f.as_deref(), s.as_str(), *j));
+    let (mut d, src) = runtime(e, file, source);
+    d.display = format!("{context}: {}", d.display);
+    if json {
+        eprintln!("{}", d.json());
+    } else {
+        eprintln!("{}", d.human(&src));
+    }
 }
 
 /// 런타임 에러의 사람용 출력.

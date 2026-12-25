@@ -43,7 +43,7 @@ fn waker() -> io::Result<Arc<Waker>> {
 
 /// 소켓이 준비될 때까지 기다린다. 시한이 지나면 TimedOut, 작업이 취소되면 Interrupted.
 /// (취소는 부른 쪽이 `task::check_cancel`로 제 까닭을 붙여 알린다.)
-fn wait_ready<S: AsSource>(s: &S, write: bool, limit: Option<Duration>) -> io::Result<()>
+pub(crate) fn wait_ready<S: AsSource>(s: &S, write: bool, limit: Option<Duration>) -> io::Result<()>
 where
     for<'a> &'a S: AsRawSource,
 {
@@ -134,6 +134,16 @@ impl Conn {
                 r => return r,
             }
         }
+    }
+
+    /// 기다리지 않고 읽는다 (서버의 이벤트 루프용).
+    pub(crate) fn socket(&self) -> &TcpStream {
+        &self.stream
+    }
+
+    /// 놀고 있는 연결이 멀쩡한가: 상대가 끊지 않았고, 뜻밖에 와 있는 것도 없다.
+    pub(crate) fn is_quiet(&self) -> bool {
+        matches!(self.stream.peek(&mut [0]), Err(e) if e.kind() == ErrorKind::WouldBlock)
     }
 
     pub fn close(&self) {

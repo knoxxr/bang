@@ -177,6 +177,7 @@ const GOLDEN: &[(usize, &str, u8, u8)] = &[
     (164, "db_transaction", 2, 2),
     (165, "db_close", 1, 1),
     (166, "temp_dir", 0, 0),
+    (167, "http_serve", 2, 3),
 ];
 
 #[test]

@@ -1,7 +1,7 @@
 //! 빌트인: 네트워킹 (TCP·이벤트 서버·HTTP)
 
 use super::prelude::*;
-use crate::conn::{Conn, ConnIo};
+use crate::conn::Conn;
 use crate::isolate::isolate_closure;
 use std::time::Duration;
 
@@ -124,25 +124,9 @@ pub(crate) fn b_serve_event(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Resu
 /// 107: tcp_connect(addr) → TcpConn  (예: "example.com:80")
 pub(crate) fn b_tcp_connect(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
     let addr = str_arg("tcp_connect", &args[0], span)?;
-    let c = connect(addr.to_string(), None)
+    let c = crate::http::client::connect(addr.to_string(), None)
         .and_then(|r| r.map_err(|e| io_err(&format!("tcp_connect('{addr}')"), e, span)))?;
     Ok(VmValue::TcpConn(Arc::new(c)))
-}
-
-/// 이름을 풀고 주소마다 연결을 시도한다. 끊을 수 없는 일이라 따로 맡겨 두고, 취소되면 기다리지 않는다.
-fn connect(addr: String, limit: Option<Duration>) -> Result<std::io::Result<Conn>, RuntimeError> {
-    use std::net::{TcpStream, ToSocketAddrs};
-    crate::task::run_blocking(move || {
-        let Some(t) = limit else { return TcpStream::connect(&addr).and_then(Conn::new) };
-        let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "주소를 찾을 수 없음");
-        for a in addr.to_socket_addrs()? {
-            match TcpStream::connect_timeout(&a, t) {
-                Ok(s) => return Conn::new(s),
-                Err(e) => last = e,
-            }
-        }
-        Err(last)
-    })
 }
 
 /// 108: http_get(url[, headers[, options]]) → {status, headers, body}
@@ -234,28 +218,6 @@ pub(crate) fn b_http_request(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res
     let (body, hs) = http_body_and_headers("http_request", args.get(2), args.get(3), span)?;
     let opts = http_opts("http_request", args.get(4), span)?;
     run_http(vm, "http_request", method, url, body.as_deref(), &hs, opts, span)
-}
-
-/// 옵션의 on_line 콜백을 bang 함수 호출로 연결해 요청을 실행한다.
-#[allow(clippy::too_many_arguments)]
-fn run_http(
-    vm: &mut Vm,
-    fname: &str,
-    method: &str,
-    url: &str,
-    body: Option<&[u8]>,
-    hs: &[(String, String)],
-    opts: HttpOpts,
-    span: Span,
-) -> Result<VmValue, RuntimeError> {
-    let Some(f) = opts.on_line.clone() else {
-        return http_request(fname, method, url, body, hs, &opts, None, span);
-    };
-    let mut call = |line: String| -> Result<bool, RuntimeError> {
-        let r = auto_resolve(vm.call_value(&f, [VmValue::str(line)], span)?, span)?;
-        Ok(!matches!(r, VmValue::Bool(false)))
-    };
-    http_request(fname, method, url, body, hs, &opts, Some(&mut call), span)
 }
 
 /// 122: tcp_read_bytes(conn) → Bytes (최대 4096바이트 1회 읽기, EOF면 빈 Bytes)
@@ -370,231 +332,77 @@ fn event_server(vm: &mut Vm, addr: &str, handler: &Arc<VmClosure>, span: Span) -
     }
 }
 
-// ── http_get: 최소 HTTP/1.1 클라이언트 ────────────────────────────────────────
-//
-// http:// 는 자급 구현. https:// 는 `https` feature(기본 켜짐)일 때 rustls로 TLS를 입힌다
-// (HTTP 처리 코드는 동일 — 스트림만 교체). feature를 끄면 https는 명시적 에러.
-// Connection: close 로 요청하고 EOF까지 읽는다. Transfer-Encoding: chunked 디코딩.
-// 리다이렉트는 따라가지 않는다(상태 코드와 location 헤더를 그대로 반환).
-
-/// http_get이 다루는 스트림 (평문 TcpStream 또는 TLS 스트림).
-trait HttpStream: std::io::Read + std::io::Write {}
-impl<T: std::io::Read + std::io::Write> HttpStream for T {}
-
-/// 파싱된 URL.
-struct HttpUrl {
-    tls: bool,
-    host: String,
-    port: u16,
-    path: String,
-}
-
-/// URL 파싱: http(s)://host[:port]/path?query
-fn parse_http_url(url: &str, span: Span) -> Result<HttpUrl, RuntimeError> {
-    let (tls, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        return Err(RuntimeError::new(format!("http_get: URL은 http:// 또는 https:// 로 시작해야 함: '{url}'"), span));
-    };
-    let (hostport, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], rest[i..].to_string()),
-        None => (rest, "/".to_string()),
-    };
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) => {
-            let port: u16 = p.parse().map_err(|_| RuntimeError::new(format!("http_get: 잘못된 포트: '{p}'"), span))?;
-            (h.to_string(), port)
-        }
-        None => (hostport.to_string(), if tls { 443 } else { 80 }),
-    };
-    if host.is_empty() {
-        return Err(RuntimeError::new(format!("http_get: 호스트가 비어 있음: '{url}'"), span));
-    }
-    Ok(HttpUrl { tls, host, port, path })
-}
-
-/// TCP 스트림에 TLS를 입힌다. 설정(루트 인증서 포함)은 프로세스당 한 번만 만든다.
-#[cfg(feature = "https")]
-fn tls_wrap(mut tcp: ConnIo, host: &str) -> Result<Box<dyn HttpStream>, String> {
-    use rustls::pki_types::ServerName;
-    static CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
-    let config = CONFIG
-        .get_or_init(|| {
-            let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-            rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .map(|b| Arc::new(b.with_root_certificates(roots).with_no_client_auth()))
-                .map_err(|e| format!("TLS 설정 실패: {e}"))
-        })
-        .clone()?;
-    let name = ServerName::try_from(host.to_string()).map_err(|e| format!("TLS 서버 이름이 잘못됨 '{host}': {e}"))?;
-    let mut conn = rustls::ClientConnection::new(config, name).map_err(|e| format!("TLS 연결 생성 실패: {e}"))?;
-    // 핸드셰이크를 여기서 끝내 인증서 오류가 "TLS 핸드셰이크 실패"로 보고되게 한다
-    // (그렇지 않으면 첫 쓰기 때 일어나 "요청 전송 실패"로 보인다).
-    while conn.is_handshaking() {
-        conn.complete_io(&mut tcp).map_err(|e| format!("TLS 핸드셰이크 실패: {e}"))?;
-    }
-    Ok(Box::new(rustls::StreamOwned::new(conn, tcp)))
-}
-
-#[cfg(not(feature = "https"))]
-fn tls_wrap(_tcp: ConnIo, _host: &str) -> Result<Box<dyn HttpStream>, String> {
-    Err("이 bang 빌드는 https를 지원하지 않음 (`https` feature 없이 빌드됨) — http:// 를 쓰세요".into())
-}
-
-/// TLS 피어가 close_notify 없이 연결을 끊는 경우(흔함)는 rustls가 UnexpectedEof로 알린다.
-/// 본문 길이를 Content-Length/chunked로 이미 확인하므로 EOF와 같게 취급한다.
-fn is_eof_like(e: &std::io::Error) -> bool {
-    e.kind() == std::io::ErrorKind::UnexpectedEof
-}
+// ── HTTP 클라이언트 (프로토콜은 crate::http::client) ─────────────────────────
 
 /// 기본 응답 대기 시간 (옵션 `timeout_ms`로 바꿀 수 있다 — Phase 63).
 const DEFAULT_TIMEOUT_MS: u64 = 10_000;
+/// 따라갈 리다이렉트 수의 기본값
+const DEFAULT_REDIRECTS: usize = 10;
 
-/// http_post/http_request의 옵션 맵 (Phase 63).
-pub(crate) struct HttpOpts {
-    /// 연결·쓰기·읽기 각각의 대기 상한. None = 무제한 (`timeout_ms: 0`).
-    pub timeout: Option<Duration>,
-    /// 줄 단위 수신 콜백 (`on_line`) — 2xx 응답 본문을 받는 대로 한 줄씩 넘긴다.
-    pub on_line: Option<VmValue>,
+/// 받은 본문을 어떻게 할지.
+enum Into {
+    Text,
+    Bytes,
+    /// 2xx 본문을 줄마다 넘긴다
+    Lines(VmValue),
+    /// 2xx 본문을 파일에 쓴다
+    File(String),
 }
 
-impl Default for HttpOpts {
-    fn default() -> Self {
-        Self { timeout: Some(Duration::from_millis(DEFAULT_TIMEOUT_MS)), on_line: None }
-    }
+struct HttpOpts {
+    timeout: Option<Duration>,
+    redirects: usize,
+    into: Into,
 }
 
 /// 옵션 맵 해석. 모르는 키나 잘못된 타입은 조용히 무시하지 않고 argument 에러 (헌법 7조).
-pub(crate) fn http_opts(fname: &str, v: Option<&VmValue>, span: Span) -> Result<HttpOpts, RuntimeError> {
+fn http_opts(fname: &str, v: Option<&VmValue>, span: Span) -> Result<HttpOpts, RuntimeError> {
     let bad = |m: String| RuntimeError::new(format!("{fname}(): {m}"), span).with_kind(kind::ARGUMENT);
-    let mut o = HttpOpts::default();
+    let mut o = HttpOpts {
+        timeout: Some(Duration::from_millis(DEFAULT_TIMEOUT_MS)),
+        redirects: DEFAULT_REDIRECTS,
+        into: Into::Text,
+    };
     let m = match v {
         None | Some(VmValue::Nil) => return Ok(o),
         Some(VmValue::Map(m)) => m,
         Some(other) => return Err(bad(format!("options는 Map이어야 함, {} 발견", other.type_name()))),
     };
     for (k, val) in m.iter() {
-        match (k.to_string().as_str(), val) {
+        let into = match (k.to_string().as_str(), val) {
+            (_, VmValue::Nil) => continue,
             ("timeout_ms", VmValue::Int(ms)) if *ms >= 0 => {
-                o.timeout = if *ms == 0 { None } else { Some(Duration::from_millis(*ms as u64)) };
+                o.timeout = (*ms > 0).then(|| Duration::from_millis(*ms as u64));
+                continue;
             }
             ("timeout_ms", other) => {
                 return Err(bad(format!("timeout_ms는 0 이상의 int여야 함 (0 = 무제한), {other} 발견")))
             }
-            ("on_line", f @ (VmValue::Closure(_) | VmValue::Builtin(_))) => o.on_line = Some(f.clone()),
+            ("redirects", VmValue::Int(n)) if (0..=100).contains(n) => {
+                o.redirects = *n as usize;
+                continue;
+            }
+            ("redirects", other) => {
+                return Err(bad(format!("redirects는 0~100의 int여야 함 (0 = 따라가지 않음), {other} 발견")))
+            }
+            ("on_line", f @ (VmValue::Closure(_) | VmValue::Builtin(_))) => Into::Lines(f.clone()),
             ("on_line", other) => return Err(bad(format!("on_line은 함수여야 함, {} 발견", other.type_name()))),
-            (key, _) => return Err(bad(format!("알 수 없는 옵션 '{key}' (가능: timeout_ms, on_line)"))),
+            ("bytes", VmValue::Bool(true)) => Into::Bytes,
+            ("bytes", VmValue::Bool(false)) => continue,
+            ("bytes", other) => return Err(bad(format!("bytes는 true나 false여야 함, {other} 발견"))),
+            ("save_to", VmValue::Str(p)) => Into::File(p.to_string()),
+            ("save_to", other) => return Err(bad(format!("save_to는 파일 경로여야 함, {} 발견", other.type_name()))),
+            (key, _) => {
+                let known = "timeout_ms, redirects, on_line, bytes, save_to";
+                return Err(bad(format!("알 수 없는 옵션 '{key}' (가능: {known})")));
+            }
+        };
+        if !matches!(o.into, Into::Text) {
+            return Err(bad("on_line, bytes, save_to는 함께 쓸 수 없음".into()));
         }
+        o.into = into;
     }
     Ok(o)
-}
-
-/// 응답 본문의 경계 (RFC 9112 6.3).
-enum Framing {
-    Chunked,
-    Length(usize),
-    /// 연결이 닫힐 때까지
-    Eof,
-    /// 본문 없음 (HEAD, 1xx, 204, 304)
-    Empty,
-}
-
-enum ChunkState {
-    Size,
-    Data(usize),
-    DataEnd,
-    Trailer,
-}
-
-/// 받은 바이트를 조금씩 넣으면 본문 바이트를 조금씩 꺼내 주는 디코더 (Phase 63 — 스트리밍용).
-/// 이전 구현은 전체를 모은 뒤 "0\r\n\r\n"을 찾아 끝을 판단해, 데이터 안에 같은 바이트가 있으면 오판했다.
-struct BodyDecoder {
-    raw: Vec<u8>,
-    framing: Framing,
-    chunk: ChunkState,
-    done: bool,
-}
-
-impl BodyDecoder {
-    fn new(framing: Framing, initial: Vec<u8>) -> Self {
-        let done = matches!(framing, Framing::Empty | Framing::Length(0));
-        Self { raw: initial, framing, chunk: ChunkState::Size, done }
-    }
-
-    /// 지금 가진 바이트로 꺼낼 수 있는 본문을 `out`에 붙인다.
-    fn decode(&mut self, out: &mut Vec<u8>) -> Result<(), String> {
-        if self.done {
-            self.raw.clear();
-            return Ok(());
-        }
-        match &mut self.framing {
-            Framing::Empty => self.done = true,
-            Framing::Eof => out.append(&mut self.raw),
-            Framing::Length(left) => {
-                let n = (*left).min(self.raw.len());
-                out.extend(self.raw.drain(..n));
-                *left -= n;
-                if *left == 0 {
-                    self.done = true;
-                }
-            }
-            Framing::Chunked => loop {
-                match self.chunk {
-                    ChunkState::Size => {
-                        let Some(end) = find_subseq(&self.raw, b"\r\n") else { break };
-                        let line = String::from_utf8_lossy(&self.raw[..end]).into_owned();
-                        let hex = line.split(';').next().unwrap_or("").trim();
-                        let size = usize::from_str_radix(hex, 16)
-                            .map_err(|_| format!("chunked 크기 줄 해석 실패: '{line}'"))?;
-                        self.raw.drain(..end + 2);
-                        self.chunk = if size == 0 { ChunkState::Trailer } else { ChunkState::Data(size) };
-                    }
-                    ChunkState::Data(left) => {
-                        if self.raw.is_empty() {
-                            break;
-                        }
-                        let n = left.min(self.raw.len());
-                        out.extend(self.raw.drain(..n));
-                        self.chunk = if left == n { ChunkState::DataEnd } else { ChunkState::Data(left - n) };
-                    }
-                    ChunkState::DataEnd => {
-                        if self.raw.len() < 2 {
-                            break;
-                        }
-                        if &self.raw[..2] != b"\r\n" {
-                            return Err("chunked 데이터 뒤에 CRLF가 없음".into());
-                        }
-                        self.raw.drain(..2);
-                        self.chunk = ChunkState::Size;
-                    }
-                    ChunkState::Trailer => {
-                        let Some(end) = find_subseq(&self.raw, b"\r\n") else { break };
-                        self.raw.drain(..end + 2);
-                        if end == 0 {
-                            self.done = true; // 빈 줄 = 트레일러 끝
-                            break;
-                        }
-                    }
-                }
-            },
-        }
-        Ok(())
-    }
-
-    /// 연결이 닫혔을 때: 경계가 "닫힐 때까지"면 정상 끝, 아니면 잘린 응답.
-    fn finish_on_eof(&mut self) -> Result<(), String> {
-        match self.framing {
-            Framing::Eof => {
-                self.done = true;
-                Ok(())
-            }
-            _ if self.done => Ok(()),
-            _ => Err("응답 본문이 끝나기 전에 연결이 끊김".into()),
-        }
-    }
 }
 
 /// 본문 바이트를 줄로 나눠 콜백에 넘긴다 (줄 끝 \r 제거). 콜백이 false를 돌려주면 그만 받는다.
@@ -609,17 +417,20 @@ impl LineSplitter {
         bytes: &[u8],
         sink: &mut dyn FnMut(String) -> Result<bool, RuntimeError>,
     ) -> Result<bool, RuntimeError> {
-        self.pending.extend_from_slice(bytes);
-        while let Some(i) = self.pending.iter().position(|&b| b == b'\n') {
-            let mut line: Vec<u8> = self.pending.drain(..=i).collect();
-            line.pop();
-            if line.last() == Some(&b'\r') {
-                line.pop();
+        let mut from = 0;
+        while let Some(i) = bytes[from..].iter().position(|&b| b == b'\n') {
+            self.pending.extend_from_slice(&bytes[from..from + i]);
+            from += i + 1;
+            if self.pending.last() == Some(&b'\r') {
+                self.pending.pop();
             }
-            if !sink(String::from_utf8_lossy(&line).into_owned())? {
+            let line = String::from_utf8_lossy(&self.pending).into_owned();
+            self.pending.clear();
+            if !sink(line)? {
                 return Ok(false);
             }
         }
+        self.pending.extend_from_slice(&bytes[from..]);
         Ok(true)
     }
 
@@ -635,191 +446,113 @@ impl LineSplitter {
     }
 }
 
-/// 줄 콜백: `on_line` 옵션의 bang 함수를 부른다. 돌려준 값이 정확히 false면 수신을 멈춘다.
-pub(crate) type LineSink<'a> = &'a mut dyn FnMut(String) -> Result<bool, RuntimeError>;
+/// 응답 헤더 맵: 이름은 소문자. 여러 번 온 헤더는 ", "로 (set-cookie는 줄바꿈으로) 잇는다.
+pub(crate) fn header_map(headers: &[(String, String)]) -> VmValue {
+    let mut m: OrderedMap<VmValue> = OrderedMap::new();
+    for (k, v) in headers {
+        let sep = match k.as_str() {
+            "set-cookie" => "\n",
+            "cookie" => "; ",
+            _ => ", ",
+        };
+        let v = match m.get(k) {
+            Some(old) => format!("{old}{sep}{v}"),
+            None => v.clone(),
+        };
+        m.insert(k.as_str(), VmValue::str(v));
+    }
+    VmValue::map(m)
+}
 
-/// HTTP/1.1 요청 하나 (Phase 52: http_get을 일반화 — http_post/http_request가 공유).
-/// `headers`는 기본 헤더(Host·Connection·User-Agent·Accept·Content-Length) 뒤에 붙고,
-/// 같은 이름(대소문자 무시)이면 기본값 대신 쓰인다 (Host·Connection·Content-Length는 고정).
-/// Phase 63: 대기 시간은 `opts.timeout`, 2xx 본문은 `line_sink`가 있으면 받는 대로 줄 단위로 넘기고 body는 nil.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn http_request(
+fn run_http(
+    vm: &mut Vm,
     fname: &str,
     method: &str,
     url: &str,
     body: Option<&[u8]>,
     headers: &[(String, String)],
-    opts: &HttpOpts,
-    line_sink: Option<LineSink>,
+    opts: HttpOpts,
     span: Span,
 ) -> Result<VmValue, RuntimeError> {
-    use std::io::{Read, Write};
-    let HttpUrl { tls, host, port, path } = parse_http_url(url, span)?;
-    let err = |m: String| RuntimeError::new(format!("{fname}('{url}'): {m}"), span);
-    // 소켓 에러: 취소 → 시한 → 그 밖
-    let fail = |what: &str, e: std::io::Error| {
-        if let Err(c) = crate::task::check_cancel() {
-            return c;
-        }
-        match opts.timeout {
-            Some(d) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                err(format!("{what} — 대기 시간 초과 ({}ms, 옵션 timeout_ms로 늘릴 수 있음)", d.as_millis()))
-                    .with_kind(kind::TIMEOUT)
-            }
-            _ => err(format!("{what}: {e}")),
-        }
+    use crate::http::client;
+    let at = |e: RuntimeError| match e.fatal || e.thrown.is_some() {
+        true => e,
+        false => RuntimeError { span, message: format!("{fname}('{url}'): {}", e.message), ..e },
     };
-    if method.is_empty() || !method.chars().all(|c| c.is_ascii_uppercase()) {
-        return Err(RuntimeError::new(
-            format!("{fname}(): 메서드는 대문자 영문이어야 함 (GET, POST, PUT, DELETE ...), '{method}' 발견"),
-            span,
-        )
-        .with_kind(kind::VALUE));
-    }
-    for (k, v) in headers {
-        let bad_name = k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-        if bad_name || v.contains('\r') || v.contains('\n') {
-            return Err(RuntimeError::new(
-                format!("{fname}(): 잘못된 헤더 '{k}' (이름은 영숫자·-·_, 값에 줄바꿈 불가)"),
-                span,
-            )
-            .with_kind(kind::VALUE));
-        }
-    }
-
-    let tcp = connect(format!("{host}:{port}"), opts.timeout)?.map_err(|e| fail("연결 실패", e))?;
-    tcp.set_read_timeout(opts.timeout);
-    tcp.set_write_timeout(opts.timeout);
-    let tcp = ConnIo(Arc::new(tcp));
-    let mut stream: Box<dyn HttpStream> = if tls {
-        tls_wrap(tcp, &host).map_err(|m| crate::task::check_cancel().err().unwrap_or_else(|| err(m)))?
-    } else {
-        Box::new(tcp)
+    let parsed =
+        client::Url::parse(url).map_err(|m| RuntimeError::new(format!("{fname}: {m}"), span).with_kind(kind::VALUE))?;
+    let req = client::Request {
+        method,
+        url: parsed,
+        headers: headers.to_vec(),
+        body,
+        timeout: opts.timeout,
+        redirects: opts.redirects,
     };
-
-    let has = |name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
-    if !has("user-agent") {
-        req.push_str(&format!("User-Agent: bang/{}\r\n", env!("CARGO_PKG_VERSION")));
-    }
-    if !has("accept") {
-        req.push_str("Accept: */*\r\n");
-    }
-    for (k, v) in headers {
-        if ["host", "connection", "content-length"].iter().any(|f| k.eq_ignore_ascii_case(f)) {
-            continue;
-        }
-        req.push_str(&format!("{k}: {v}\r\n"));
-    }
-    if let Some(b) = body {
-        req.push_str(&format!("Content-Length: {}\r\n", b.len()));
-    }
-    req.push_str("\r\n");
-    let mut wire = req.into_bytes();
-    if let Some(b) = body {
-        wire.extend_from_slice(b);
-    }
-    stream.write_all(&wire).and_then(|()| stream.flush()).map_err(|e| fail("요청 전송 실패", e))?;
-
-    // 헤더 끝(\r\n\r\n)까지 먼저 읽는다. read_to_end는 서버가 keep-alive면
-    // 타임아웃까지 대기하므로 쓰지 않는다.
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 4096];
-    let sep = loop {
-        if let Some(p) = find_subseq(&raw, b"\r\n\r\n") {
-            break p;
-        }
-        let n = match stream.read(&mut buf) {
-            Ok(n) => n,
-            Err(e) if is_eof_like(&e) => 0,
-            Err(e) => return Err(fail("응답 수신 실패", e)),
-        };
-        if n == 0 {
-            return Err(err("헤더 완성 전 연결 종료".into()));
-        }
-        raw.extend_from_slice(&buf[..n]);
+    // 리다이렉트로 허가하지 않은 곳에 가지 않게 한다
+    let allow = |u: &client::Url| {
+        crate::permissions::may_connect(fname, &u.host, u.port)
+            .map_err(|m| RuntimeError::new(m, span).with_kind(kind::PERMISSION))
     };
-    let head = String::from_utf8_lossy(&raw[..sep]).into_owned();
-
-    // 상태줄: HTTP/1.1 200 OK
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next().unwrap_or("");
-    let status: i64 = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| err(format!("상태줄 파싱 실패: '{status_line}'")))?;
-
-    // 헤더 (소문자 키 — bang-web 관례와 일치)
-    let mut headers = OrderedMap::new();
-    let mut chunked = false;
-    let mut content_length: Option<usize> = None;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_lowercase();
-            let val = v.trim().to_string();
-            if key == "transfer-encoding" && val.to_lowercase().contains("chunked") {
-                chunked = true;
-            }
-            if key == "content-length" {
-                content_length = val.parse().ok();
-            }
-            headers.insert(key, VmValue::str(val));
-        }
-    }
-
-    let framing = if method == "HEAD" || (100..200).contains(&status) || status == 204 || status == 304 {
-        Framing::Empty
-    } else if chunked {
-        Framing::Chunked
-    } else if let Some(len) = content_length {
-        Framing::Length(len)
-    } else {
-        Framing::Eof
-    };
-    let mut dec = BodyDecoder::new(framing, raw[sep + 4..].to_vec());
-
-    // 2xx이고 콜백이 있으면 줄 단위로 넘긴다. 그 밖(에러 응답 등)은 body에 모아 돌려준다.
-    let mut sink = if (200..300).contains(&status) { line_sink } else { None };
-    let streaming = sink.is_some();
-    let mut splitter = LineSplitter::default();
-    let mut body_buf: Vec<u8> = Vec::new();
-    let mut piece: Vec<u8> = Vec::new();
-    let mut stopped = false;
-    loop {
-        piece.clear();
-        dec.decode(&mut piece).map_err(&err)?;
-        if !piece.is_empty() {
-            match sink.as_mut() {
-                Some(s) => {
-                    if !splitter.feed(&piece, *s)? {
-                        stopped = true;
-                        break;
-                    }
+    let mut r = client::send(req, &allow).map_err(at)?;
+    let good = (200..300).contains(&r.status);
+    let mut buf = Vec::new();
+    let body = match &opts.into {
+        Into::Lines(f) if good => {
+            let mut lines = LineSplitter::default();
+            // 콜백의 에러는 그대로 던진다 (요청의 에러가 아니다)
+            let mut thrown = None;
+            let mut on_line = |line: String| match vm.call_value(f, [VmValue::str(line)], span) {
+                Ok(v) => Ok(!matches!(auto_resolve(v, span)?, VmValue::Bool(false))),
+                Err(e) => {
+                    thrown = Some(e);
+                    Ok(false)
                 }
-                None => body_buf.extend_from_slice(&piece),
+            };
+            let mut stopped = false;
+            r.read_body(&mut |b| {
+                let more = lines.feed(b, &mut on_line)?;
+                stopped = !more;
+                Ok(more)
+            })
+            .map_err(at)?;
+            if !stopped {
+                lines.flush(&mut on_line)?;
+            }
+            if let Some(e) = thrown {
+                return Err(e);
+            }
+            VmValue::Nil
+        }
+        Into::File(path) if good => {
+            use std::io::Write;
+            crate::permissions::may_write(fname, std::path::Path::new(path))
+                .map_err(|m| RuntimeError::new(m, span).with_kind(kind::PERMISSION))?;
+            let fail = |e: std::io::Error| RuntimeError::no_span(format!("'{path}'에 쓸 수 없음: {e}"));
+            let mut f = std::fs::File::create(path).map_err(fail).map_err(at)?;
+            r.read_body(&mut |b| f.write_all(b).map_err(fail).map(|()| true)).map_err(at)?;
+            VmValue::Nil
+        }
+        into => {
+            r.read_body(&mut |b| {
+                buf.extend_from_slice(b);
+                Ok(true)
+            })
+            .map_err(at)?;
+            match into {
+                Into::Bytes => VmValue::Bytes(Arc::new(buf)),
+                _ => VmValue::str(match String::from_utf8(buf) {
+                    Ok(s) => s,
+                    Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+                }),
             }
         }
-        if dec.done {
-            break;
-        }
-        match stream.read(&mut buf) {
-            Ok(0) => dec.finish_on_eof().map_err(&err)?,
-            Ok(n) => dec.raw.extend_from_slice(&buf[..n]),
-            Err(ref e) if is_eof_like(e) => dec.finish_on_eof().map_err(&err)?,
-            Err(e) => return Err(fail("본문 수신 실패", e)),
-        }
-    }
-    if let (Some(s), false) = (sink.as_mut(), stopped) {
-        splitter.flush(*s)?;
-    }
-
+    };
     let mut map = OrderedMap::new();
-    map.insert("status", VmValue::Int(status));
-    map.insert("headers", VmValue::map(headers));
-    map.insert(
-        "body",
-        if streaming { VmValue::Nil } else { VmValue::str(String::from_utf8_lossy(&body_buf).into_owned()) },
-    );
+    map.insert("status", VmValue::Int(r.status as i64));
+    map.insert("headers", header_map(&r.headers));
+    map.insert("body", body);
+    map.insert("url", VmValue::str(r.url.to_string()));
     Ok(VmValue::map(map))
 }

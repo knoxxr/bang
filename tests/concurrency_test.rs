@@ -265,9 +265,9 @@ print(proc_run(["sh", "-c", "pwd; echo $X"], {cwd: "/", env: {X: 3}}).stdout.spl
 // 입력을 읽지 않는 프로그램에 큰 입력을 줘도 멈추지 않는다
 print(proc_run(["true"], {stdin: repeat("x", 1000000)}).code)
 // 두 출력이 모두 커도 막히지 않는다
-let r = proc_run(["sh", "-c", "yes a | head -c 300000 >&2; yes b | head -c 300000"])
+let r = proc_run(["sh", "-c", "yes a | head -c 3000000 >&2; yes b | head -c 3000000"])
 print(len(r.stdout), len(r.stderr))
 try { proc_run(["true"], {shell: true}) } catch e { print(e.kind) }
 "#;
-    quick("proc", src, "입력\n[/, 3]\n0\n300000 300000\nargument\n");
+    quick("proc", src, "입력\n[/, 3]\n0\n3000000 3000000\nargument\n");
 }

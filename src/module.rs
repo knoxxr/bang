@@ -22,6 +22,22 @@ fn pristine() -> &'static Mutex<HashMap<String, VmValue>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 실행 파일에 들어 있는 표준 모듈 (Phase 71): `import("std/http")`.
+const EMBEDDED: &[(&str, &str)] = &[
+    ("std/cli", include_str!("std/cli.bang")),
+    ("std/http", include_str!("std/http.bang")),
+    ("std/log", include_str!("std/log.bang")),
+];
+
+fn embedded(name: &str) -> Option<&'static str> {
+    EMBEDDED.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+}
+
+/// 모듈의 소스 (에러가 난 줄을 보여 줄 때). 읽을 수 없으면 빈 문자열.
+pub fn source_of(path: &str) -> String {
+    embedded(path).map(String::from).or_else(|| std::fs::read_to_string(path).ok()).unwrap_or_default()
+}
+
 /// 한 작업이 import한 모듈들. 모듈을 실행하는 하위 VM과 함께 쓴다.
 #[derive(Default)]
 pub(crate) struct Modules {
@@ -36,10 +52,17 @@ fn import_err(msg: String, span: Span) -> RuntimeError {
 
 impl Vm {
     pub(crate) fn import(&mut self, spec: &str, base: Option<&str>, span: Span) -> Result<VmValue, RuntimeError> {
-        let path = resolve_module(spec, base).ok_or_else(|| {
-            import_err(format!("모듈을 찾을 수 없음: '{spec}' (bang_modules/ 또는 BANG_PATH 확인)"), span)
-        })?;
-        let path = path.to_string_lossy().into_owned();
+        let path = if embedded(spec).is_some() {
+            spec.to_string()
+        } else if spec.starts_with("std/") && !spec.ends_with(".bang") {
+            let names: Vec<&str> = EMBEDDED.iter().map(|(n, _)| *n).collect();
+            return Err(import_err(format!("표준 모듈이 없음: '{spec}' (가능: {})", names.join(", ")), span));
+        } else {
+            let found = resolve_module(spec, base).ok_or_else(|| {
+                import_err(format!("모듈을 찾을 수 없음: '{spec}' (bang_modules/ 또는 BANG_PATH 확인)"), span)
+            })?;
+            found.to_string_lossy().into_owned()
+        };
         // 캐시 키: 정규화된 절대경로 (실패 시 해석된 경로)
         let key =
             std::fs::canonicalize(&path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.clone());
@@ -79,7 +102,10 @@ impl Vm {
         fn first<E: std::fmt::Display>(e: &[E]) -> String {
             e.first().map(|x| x.to_string()).unwrap_or_default()
         }
-        let source = std::fs::read_to_string(path).map_err(|e| import_err(format!("'{path}': {e}"), span))?;
+        let source = match embedded(path) {
+            Some(s) => s.to_string(),
+            None => std::fs::read_to_string(path).map_err(|e| import_err(format!("'{path}': {e}"), span))?,
+        };
         let tokens = crate::lexer::Lexer::new(&source)
             .tokenize()
             .map_err(|e| import_err(format!("렉서 오류 in '{path}': {}", first(&e)), span))?;

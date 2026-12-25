@@ -88,6 +88,10 @@ src/
   digest        해시(md5·sha1·sha256·sha512)·HMAC·OS 난수 (Phase 70, src/digest.rs)
   glob          파일 찾기 패턴 (Phase 70, src/glob.rs) — 디렉터리를 열 때마다 권한 검사
   db            SQLite 연결 (Phase 70, src/db.rs, sqlite feature) — 작업끼리 차례 지키기·트랜잭션·취소
+  http/         HTTP/1.1 (Phase 71) — mod.rs(머리·본문 해석 공용), client.rs(연결 재사용·리다이렉트·프록시·TLS), server.rs(http_serve의
+                이벤트 루프). bang 값과 잇는 곳은 stdlib/net.rs·stdlib/serve.rs
+  signals       종료 신호 → 프로그램 취소 (Phase 71). 두 번째 신호는 즉시 종료
+  std/*.bang    실행 파일에 들어가는 표준 모듈 (Phase 71): std/http·std/cli·std/log. 등록은 module.rs EMBEDDED. bang fmt로 정리해 둘 것
   pkg/          bang.toml 매니페스트 파서 (Phase 23, bang add/install)
   conn          끊을 수 있는 소켓 I/O (Phase 69) — 논블로킹 소켓 + 취소로 깨울 수 있는 대기. 새 네트워크 코드는 이것을 쓴다
   limits        실행 한도 (Phase 69) — --max-time/--max-memory, 할당량을 세는 전역 할당기
@@ -100,7 +104,7 @@ docs/PHILOSOPHY.md 헌법(9조 + 영구 거부 목록 + 거절의 기록). 기�
 docs/VISION.md  활성화 계획(철학+GTM 종합). P0~P2 실행 로드맵.
 docs/TUTORIAL.md 진행형 입문 튜토리얼 (먼저 읽는 문서).
 docs/GUIDE.md   사용자 가이드 (초기 버전 기준 — 최신은 TUTORIAL/SPEC).
-wiki/           GitHub Wiki 사용자 매뉴얼 원본(한국어 14페이지). 사용자에게 보이는 동작이 바뀌면 함께 갱신하고
+wiki/           GitHub Wiki 사용자 매뉴얼 원본(한국어 15페이지). 사용자에게 보이는 동작이 바뀌면 함께 갱신하고
                 python3 wiki/tools/verify_wiki.py 로 검증(bang 블록 실행·출력 비교 + 내부 링크 검사).
                 게시: sh wiki/tools/publish.sh (위키 push 권한 필요).
 정본 실행 엔진: VM. SPEC의 의미는 VM 기준이며, 다른 백엔드는 미지원 기능에서 명확한 에러를 내야 한다.
@@ -872,3 +876,15 @@ Value는 Clone + Send를 만족해야 한다(스레드 이동 가능). 데이터
              (동작 변경) list_dir는 정렬된 결과. random_int는 치우침 없음·전체 범위. 난수 시드는 OS에서.
              DB: 연결은 작업끼리 공유(차례 지키기, 5초 → timeout), 트랜잭션은 BEGIN IMMEDIATE·겹치면 savepoint·취소면 rollback,
                권한 모드에서는 ATTACH 금지. 회귀: tests/stdlib_test.rs +9, 정규식 단위 6, digest 단위 3.
+✅ Phase 71 — 웹 서비스와 명령줄 도구 — v0.56.0  [동작 바뀜]
+             http_serve(167): 이벤트 루프가 요청을 다 받은 뒤 요청마다 격리된 작업에서 처리기를 부른다. 요청·응답은 맵, 스트리밍(SSE)·
+               파일(ETag·Range)·한도·정상 종료. 모호한 요청(CL+TE 등)은 거절. 처리량 실측: 4 vCPU, 연결 32개에서 초당 13만 건.
+             HTTP 클라이언트 다시 씀(src/http/client.rs): 연결 재사용(POST는 서버가 이어 쓰겠다고 밝힌 연결에만), 리다이렉트,
+               프록시 환경 변수, SSL_CERT_FILE, 옵션 redirects·bytes·save_to, 결과에 url. 권한은 옮겨 가는 곳마다 확인.
+             표준 모듈(src/std/, 실행 파일에 포함): std/http(라우터 등) std/cli(함수 → 명령줄 도구) std/log.
+             종료 신호: SIGINT·SIGTERM → 취소(finally 실행, 서버는 하던 요청을 마침), 종료 코드 130·143. input()도 취소됨(Unix).
+             언어: `x => {a: 1}`은 맵(블록일 수 없는 모양일 때), 매개변수·필드 줄 끝 주석도 설명, 나머지 매개변수를 이름으로(리스트),
+               fn_info에 rest·기본값에서 짐작한 타입, get(list, i, 기본값), 이름 없는 함수의 안 쓴 매개변수는 경고하지 않음.
+             (동작 변경) HTTP 요청이 리다이렉트를 따라간다(이전: 3xx를 그대로 돌려줌 — redirects: 0).
+             (고친 결함) proc_run이 stderr가 많은 프로그램에서 교착(Phase 70에서 생김) — 모으기만 하는 파이프는 한도 없이 읽는다.
+             회귀: tests/web_test.rs +25. 문서: SPEC 12장 갱신·21~23장 신설, 위키 "웹 서비스와 명령줄 도구", 예제 web_api.bang.

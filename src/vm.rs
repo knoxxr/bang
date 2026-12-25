@@ -311,9 +311,16 @@ impl Vm {
         call_span: Span,
         ctl: Arc<TaskCtl>,
     ) -> Result<VmValue, RuntimeError> {
+        Vm::task(output, closure.globals.clone(), ctl, |vm| {
+            vm.call_closure(closure.into(), args.into_iter(), call_span)
+        })
+    }
+
+    /// 새 VM에서 작업 하나의 일을 한다.
+    pub(crate) fn task<T>(output: Output, globals: Arc<Globals>, ctl: Arc<TaskCtl>, f: impl FnOnce(&mut Vm) -> T) -> T {
         let _entered = crate::task::enter(ctl);
-        let mut vm = Vm::build(closure.globals.clone(), output, 64);
-        let result = vm.call_closure(closure.into(), args.into_iter(), call_span);
+        let mut vm = Vm::build(globals, output, 64);
+        let result = f(&mut vm);
         // 작업이 끝났다: VM을 버린 뒤 작업 안에서 생긴 순환을 수집 (결과 값은 외부 참조로 살아 있다)
         let mut states = std::mem::take(&mut vm.young);
         states.append(&mut vm.old);
@@ -740,7 +747,7 @@ fn frame_span(f: &Frame) -> Span {
 
 fn warn_task_error(r: Result<(), RuntimeError>) {
     if let Err(e) = r {
-        eprintln!("경고: spawn된 작업에서 처리되지 않은 에러: {e}");
+        crate::diagnostics::report(&e, "경고: spawn된 작업에서 처리되지 않은 에러");
     }
 }
 

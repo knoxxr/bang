@@ -44,17 +44,38 @@ pub(crate) fn b_fn_info(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<
     m.insert("name", text(&f.name));
     m.insert("doc", text(&f.info.doc));
     m.insert("params", params_schema(f));
+    // 나머지 매개변수의 이름 (params에는 리스트로 들어 있다)
+    m.insert("rest", f.info.rest.as_ref().map_or(VmValue::Nil, |(n, _)| VmValue::str(n.as_str())));
     m.insert("returns", f.info.ret.as_ref().map_or(VmValue::Nil, Type::schema));
     Ok(VmValue::map(m))
+}
+
+/// 타입을 적지 않은 매개변수의 기본값에서 짐작하는 타입 (안내용 — 검사하지는 않는다).
+fn implied_type(default: &VmValue) -> Option<Type> {
+    Some(Type::Prim(match default {
+        VmValue::Bool(_) => Prim::Bool,
+        VmValue::Int(_) => Prim::Int,
+        VmValue::Float(_) => Prim::Float,
+        VmValue::Str(_) => Prim::Str,
+        VmValue::List(_) => Prim::List,
+        _ => return None,
+    }))
 }
 
 fn params_schema(f: &CompiledFn) -> VmValue {
     let fields = f.params.iter().zip(&f.info.params).enumerate().map(|(i, (name, p))| Field {
         name: Arc::new(StrObj::new(name.clone())),
         optional: i >= f.min_arity,
-        ty: p.ty.clone().unwrap_or(Type::Prim(Prim::Any)),
+        ty: p.ty.clone().or_else(|| implied_type(p.default.as_ref()?)).unwrap_or(Type::Prim(Prim::Any)),
         doc: p.doc.clone(),
     });
+    let rest = f.info.rest.iter().map(|(name, p)| Field {
+        name: Arc::new(StrObj::new(name.clone())),
+        optional: true,
+        ty: p.ty.clone().unwrap_or(Type::Prim(Prim::List)),
+        doc: p.doc.clone(),
+    });
+    let fields = fields.chain(rest);
     let schema = Type::Record(Arc::new(Record { fields: fields.collect(), exact: false })).schema();
     // 상수 기본값을 적어 준다
     let VmValue::Map(mut top) = schema else { return schema };

@@ -1190,7 +1190,22 @@ fn bind_named(
     named: &crate::omap::OrderedMap<VmValue>,
 ) -> Result<(), RuntimeError> {
     let who = f.name.as_deref().unwrap_or("fn");
+    let mut rest = None;
     for (k, v) in named.iter() {
+        // 나머지 매개변수를 이름으로 줄 때는 리스트다
+        if f.info.rest.as_ref().is_some_and(|(n, _)| *k == **n) {
+            match v {
+                VmValue::List(l) if args.len() <= f.arity => rest = Some(l.clone()),
+                VmValue::List(_) => {
+                    return Err(err(kind::ARGUMENT, format!("{who}(): 매개변수 '{k}'에 값이 두 번 전달됨")))
+                }
+                other => {
+                    let what = other.type_name();
+                    return Err(err(kind::TYPE, format!("{who}(): '{k}'은 리스트로 넘겨야 함, {what} 발견")));
+                }
+            }
+            continue;
+        }
         let Some(i) = f.params.iter().take(f.arity).position(|p| *k == **p) else {
             return Err(err(
                 kind::ARGUMENT,
@@ -1207,6 +1222,10 @@ fn bind_named(
     }
     if let Some(i) = args.iter().take(f.min_arity).position(|v| matches!(v, VmValue::Undef)) {
         return Err(err(kind::ARGUMENT, format!("{who}(): 매개변수 '{}'에 값이 전달되지 않음", f.params[i])));
+    }
+    if let Some(l) = rest {
+        args.resize(f.arity, VmValue::Undef);
+        args.extend(l.iter().cloned());
     }
     Ok(())
 }

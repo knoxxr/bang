@@ -23,15 +23,16 @@ mod core;
 pub use core::set_script_args;
 mod csv;
 pub(crate) mod db;
-mod encoding;
+pub(crate) mod encoding;
 mod fs;
 mod json;
 mod math;
 mod net;
 mod regex;
+mod serve;
 mod string;
 mod sys;
-mod time;
+pub(crate) mod time;
 mod types;
 
 /// 각 분야 파일이 공통으로 쓰는 이름들.
@@ -235,6 +236,7 @@ pub static BUILTINS: &[Builtin] = &[
     b("db_transaction", 2, 2, db::b_db_transaction), // 164
     b("db_close", 1, 1, db::b_db_close), // 165
     b("temp_dir", 0, 0, fs::b_temp_dir), // 166
+    b("http_serve", 2, 3, serve::b_http_serve), // 167
 ];
 
 /// 이름 → 번호.

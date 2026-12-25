@@ -44,6 +44,10 @@ pub(crate) fn b_base64_encode(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> R
             return Err(RuntimeError::new(msg, span).with_kind(kind::ARGUMENT));
         }
     };
+    Ok(VmValue::str(base64(data, url)))
+}
+
+pub(crate) fn base64(data: &[u8], url: bool) -> String {
     let table = if url { URL } else { STD };
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for c in data.chunks(3) {
@@ -56,7 +60,7 @@ pub(crate) fn b_base64_encode(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> R
             }
         }
     }
-    Ok(VmValue::str(out))
+    out
 }
 
 /// 148: base64_decode(s) → Bytes. 두 글자표를 모두 받고, 공백과 끝의 =는 없어도 있어도 된다.

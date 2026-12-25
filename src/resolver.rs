@@ -135,9 +135,10 @@ struct Arity {
     names: Option<Rc<[String]>>,
 }
 
-fn fn_arity(params: &[String], defaults: &[Option<Expr>], rest: bool) -> Arity {
+fn fn_arity(params: &[String], defaults: &[Option<Expr>], rest: Option<&str>) -> Arity {
+    let names: Vec<String> = params.iter().cloned().chain(rest.map(String::from)).collect();
     let min = defaults.iter().take_while(|d| d.is_none()).count().min(params.len());
-    Arity { min, max: (!rest).then_some(params.len()), names: Some(params.to_vec().into()) }
+    Arity { min, max: rest.is_none().then_some(params.len()), names: Some(names.into()) }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,7 +311,7 @@ impl Resolver {
                     if let Some(slot) = self.declare(name, stmt.span) {
                         self.define(name);
                         self.table.let_slots.insert(stmt.span, slot);
-                        self.set_arity(name, fn_arity(params, param_defaults, rest.is_some()));
+                        self.set_arity(name, fn_arity(params, param_defaults, rest.as_ref().map(|r| &*r.0)));
                         self.global_prescan.insert(name.clone());
                     }
                 }
@@ -707,7 +708,7 @@ impl Resolver {
 
             ExprKind::Function(f) => {
                 let Function { name, params, param_types, param_defaults, ret_type, rest, body, .. } = &**f;
-                let arity = fn_arity(params, param_defaults, rest.is_some());
+                let arity = fn_arity(params, param_defaults, rest.as_ref().map(|r| &*r.0));
                 let rest_type = rest.iter().filter_map(|(_, t)| t.as_ref());
                 for t in param_types.iter().flatten().chain(rest_type).chain(ret_type) {
                     self.resolve_type(t);
@@ -721,8 +722,9 @@ impl Resolver {
                 self.in_spawn_direct = false;
 
                 // 파라미터 등록 (Defined 상태)
+                // 이름 없는 함수의 매개변수는 부르는 쪽이 정한 것이라 쓰지 않아도 알리지 않는다 (`req => "안녕"`)
                 for param in params.iter().chain(rest.iter().map(|(n, _)| n)) {
-                    self.bind(param, body.span, false);
+                    self.bind(param, body.span, name.is_none());
                 }
 
                 // 기본값 식: 매개변수가 보이는 함수 스코프에서 해석 (호출 시 평가)

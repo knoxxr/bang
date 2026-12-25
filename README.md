@@ -199,16 +199,18 @@ let sorted = sort(xs)  // sorted = [1, 2, 3], xs 는 그대로
 |---|---|
 | 타입/변환 | `str(x)` `int(x)` `float(x)` `bool(x)` `type(x)` `len(x)` |
 | 리스트 | `push(l,x)` `pop(l)` `sort(l)` `sort_by(l,keyfn)` `reverse(l)` `map(l,f)` `filter(l,f)` `reduce(l,f,init)` `any(l,f)` `all(l,f)` `sum(l)` `flat(l)` `enumerate(l)` `zip(a,b)` `range(...)` `slice(l,s,e)` `index_of(l,x)` `unique(l)` |
-| 맵 | `keys(m)` `values(m)` `has(m,k)` `get(m,k[,default])` `merge(m1,m2)` `omit(m,k,...)` |
+| 맵 | `keys(m)` `values(m)` `has(m,k)` `get(m,k[,default])`(리스트의 번호도 됨) `merge(m1,m2)` `omit(m,k,...)` |
 | 문자열 | `split(s,sep)` `join(l,sep)` `trim(s)` `trim_start(s)` `trim_end(s)` `replace(s,a,b)` `contains(s,sub)` `starts_with(s,p)` `ends_with(s,p)` `upper(s)` `lower(s)` `find(s,sub)` `chars(s)` `slice(s,start,end)` `repeat(s,n)` |
 | 수학 | `idiv(a,b)`(정수 몫 — `/`는 항상 float) `abs(x)` `sqrt(x)` `floor(x)` `ceil(x)` `round(x)` `pow(b,e)` `min(...)` `max(...)` `gcd(a,b)` `clamp(x,lo,hi)` `sign(x)` `sin(x)` `cos(x)` `tan(x)` `log(x)` `log10(x)` `exp(x)` `pi()` `e()` |
 | 집합(리스트) | `union(a,b)` `intersect(a,b)` `difference(a,b)` (중복 제거) |
 | 동시성 | `channel([n])` `send(c,v)` `recv(c)` `select(chans)` `close(c)` `wait(f)` `parallel_map(l,f[,동시 수])` `timeout(ms,f)` `cancel(f)` `is_done(f)` `race(fns)` |
 | 네트워킹(서버) | `tcp_listen(addr)` `tcp_accept(s)` `tcp_read(c)` `tcp_read_until(c,marker)` `tcp_write(c,s)` `tcp_send_file(c,path)` `tcp_set_timeout(c,ms)` `tcp_close(c)` |
-| 네트워킹(클라이언트) | `tcp_connect(addr)` `http_get(url)` `http_post(url, body[, headers[, options]])` `http_request(method, url[, body[, headers[, options]]])` → `{status, headers, body}` (http/https, 리다이렉트는 따라가지 않음, map/list body는 JSON, options: `timeout_ms`·줄 단위 스트리밍 `on_line` — LLM API 예제 `examples/llm_fanout.bang`) |
+| 네트워킹(클라이언트) | `tcp_connect(addr)` `http_get(url)` `http_post(url, body[, headers[, options]])` `http_request(method, url[, body[, headers[, options]]])` → `{status, headers, body}` (http/https, 연결 재사용·리다이렉트·프록시 지원, map/list body는 JSON, options: `timeout_ms`·`redirects`·`bytes`·`save_to`·줄 단위 스트리밍 `on_line` — LLM API 예제 `examples/llm_fanout.bang`) |
 | 경로 | `path_join(a, b, ...)` `path_basename(p)` `path_dirname(p)` `path_ext(p)` `path_abs(p)` |
 | CSV | `csv_parse(text)` → `[[str]]` `csv_stringify(rows)` |
-| 이벤트 서버 | `serve_event(addr, handler)` — 논블로킹 이벤트 루프(단일 스레드 멀티플렉싱). `handler: fn(req)->resp_str` ⚠️ 단일 스레드라 CPU 무거운/블로킹 핸들러는 루프를 막음(상세·한계는 docs/SPEC.md 6.4-3) |
+| 웹 서버 | `http_serve(addr, handler[, options])` — 요청마다 새 작업, keep-alive·스트리밍(SSE)·파일·정상 종료. 라우터·JSON·CORS는 `import("std/http")` |
+| 표준 모듈 | `import("std/http")` `import("std/cli")`(함수 → 명령줄 도구) `import("std/log")` — 실행 파일에 들어 있음 |
+| 이벤트 서버(이전 방식) | `serve_event(addr, handler)` — 논블로킹 이벤트 루프(단일 스레드 멀티플렉싱). `handler: fn(req)->resp_str` ⚠️ 단일 스레드라 CPU 무거운/블로킹 핸들러는 루프를 막음(상세·한계는 docs/SPEC.md 6.4-3) |
 | JSON | `json_parse(s)` `json_stringify(v)` |
 | 정규식 | `regex_match(s,pat)` `regex_find(s,pat)` `regex_find_all(s,pat)` `regex_replace(s,pat,문자열 또는 함수)` `regex_groups(s,pat)` `regex_groups_all(s,pat)` `regex_split(s,pat)` `regex_escape(s)` (언제나 선형 시간) |
 | 데이터베이스 | `db_open(path)` `db_query(db,sql[,값])` `db_exec(db,sql[,값])` `db_transaction(db,f)` `db_close(db)` — SQLite 내장 |

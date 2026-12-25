@@ -1,0 +1,291 @@
+// std/http — http_serve로 웹 서비스를 만들 때 쓰는 것들.
+//
+//   let http = import("std/http")
+//   let app = http.router({
+//       "GET /": req => "안녕하세요",
+//       "GET /users/{id}": req => http.json(find_user(int(req.params.id))),
+//       "POST /users": create_user,
+//       "GET /static/{path...}": http.files("./public"),
+//   })
+//   http_serve("0.0.0.0:8080", http.logged(app))
+
+// ── 응답 만들기 ──
+
+// 값을 JSON으로 보낸다.
+fn json(value, status: int = 200) {
+    return {status: status, headers: {"Content-Type": "application/json"}, body: json_stringify(value)}
+}
+
+fn html(text: str, status: int = 200) {
+    return {status: status, headers: {"Content-Type": "text/html; charset=utf-8"}, body: text}
+}
+
+fn redirect(url: str, status: int = 302) {
+    return {status: status, headers: {Location: url}}
+}
+
+// HTML에 넣을 글을 안전하게 바꾼다.
+fn escape(text) {
+    let s = str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return s.replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+// 처리를 멈추고 이 상태로 답하게 한다: throw http.error(404, "없는 사용자")
+fn error(status: int, message: str = "") {
+    return {kind: "http", status: status, message: if message == "" { f"HTTP {status}" } else { message }}
+}
+
+// Server-Sent Events 응답: http.sse(fn(send_event) { send_event({n: 1}) })
+fn sse(produce: fn) {
+    return {
+        headers: {"Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        body: fn(out) {
+            produce(fn(data, event = nil) {
+                let text = if type(data) == "Str" { data } else { json_stringify(data) }
+                let lines = split(text, "\n").map(l => f"data: {l}\n")
+                send(out, (if event == nil { "" } else { f"event: {event}\n" }) + join(lines, "") + "\n")
+            })
+        }
+    }
+}
+
+// ── 요청 읽기 ──
+
+// 본문을 JSON으로 읽는다. 타입을 주면 그 모양인지도 확인한다. 잘못된 본문이면 400으로 답한다.
+fn body(req: map, shape = nil) {
+    let v = nil
+    try {
+        v = json_parse(req.body)
+        if shape != nil { v = validate(shape, v) }
+    } catch e {
+        throw error(400, e.message)
+    }
+    return v
+}
+
+// 쿠키 맵
+fn cookies(req: map) {
+    let out = {}
+    for part in split(get(req.headers, "cookie", ""), ";") {
+        let i = find(part, "=")
+        if i > 0 { out[trim(part[:i])] = trim(part[i + 1:]) }
+    }
+    return out
+}
+
+// Set-Cookie 헤더의 값: {headers: {"Set-Cookie": http.cookie("sid", id, max_age = 3600)}}
+fn cookie(name: str, value: str, max_age: int? = nil, path: str = "/", http_only = true, secure = true, same_site: str = "Lax") {
+    if regex_match(name + value, "[\\s;,\"\\\\]") {
+        throw {kind: "value", message: "쿠키에 넣을 수 없는 글자가 있음 (url_encode로 바꿔 넣으세요)"}
+    }
+    let parts = [f"{name}={value}", f"Path={path}", f"SameSite={same_site}"]
+    if max_age != nil { parts += [f"Max-Age={max_age}"] }
+    if http_only { parts += ["HttpOnly"] }
+    if secure { parts += ["Secure"] }
+    return join(parts, "; ")
+}
+
+// ── 라우터 ──
+
+fn parse_route(key: str, handler) {
+    let m = regex_groups(key, "^([A-Z]+|\\*) (/.*)$")
+    if m == nil {
+        throw {kind: "argument", message: f"라우트는 \"GET /경로\" 꼴이어야 함: '{key}'"}
+    }
+    let segments = []
+    let rank = ""
+    let parts = split(m[2][1:], "/")
+    for i, p in enumerate(parts) {
+        let g = regex_groups(p, "^\\{(\\w+)(\\.\\.\\.)?\\}$")
+        if g == nil {
+            if contains(p, "{") or contains(p, "}") {
+                throw {kind: "argument", message: f"{{이름}}은 / 사이를 통째로 차지해야 함: '{key}'"}
+            }
+            segments += [{text: p}]
+            rank += "0"
+        } else if g[2] == nil {
+            segments += [{name: g[1]}]
+            rank += "1"
+        } else if i == len(parts) - 1 {
+            segments += [{rest: g[1]}]
+            rank += "2"
+        } else {
+            throw {kind: "argument", message: f"{{이름...}}은 경로 끝에만 쓸 수 있음: '{key}'"}
+        }
+    }
+    return {method: m[1], segments: segments, rank: rank, handler: handler, key: key}
+}
+
+// 맞으면 {이름: 값} 맵, 아니면 nil
+fn match_route(route: map, parts: list) {
+    let segs = route.segments
+    let open = len(segs) > 0 and has(segs[-1], "rest")
+    if (not open and len(segs) != len(parts)) or len(parts) < len(segs) { return nil }
+    let params = {}
+    for i, s in enumerate(segs) {
+        if has(s, "text") {
+            if s.text != parts[i] { return nil }
+        } else if has(s, "name") {
+            if parts[i] == "" { return nil }
+            params[s.name] = parts[i]
+        } else {
+            params[s.rest] = join(parts[i:], "/")
+        }
+    }
+    return params
+}
+
+// 라우트 맵 → http_serve에 줄 처리기.
+//
+// - {이름}은 / 사이 한 칸, {이름...}은 나머지 전부와 맞고 req.params에 들어간다.
+// - 여럿이 맞으면 글자가 정해진 쪽이 이긴다 ("/users/me"가 "/users/{id}"보다 먼저).
+// - 맞는 경로가 없으면 404, 메서드만 다르면 405. HEAD는 GET 처리기가 받는다. "* /경로"는 모든 메서드.
+// - 처리기가 http.error(...)를 던지면 그 상태로 답한다: {"error": 메시지}
+fn router(routes: map) {
+    let table = []
+    for key, handler in routes {
+        if type(handler) != "Function" {
+            throw {kind: "argument", message: f"'{key}'의 처리기는 함수여야 함, {type(handler)} 발견"}
+        }
+        table += [parse_route(key, handler)]
+    }
+    table = table.sort_by(r => r.rank)
+    return fn(req) {
+        let parts = []
+        try {
+            parts = split(split(req.url, "?")[0][1:], "/").map(url_decode)
+        } catch e {
+            return json({error: "주소의 % 표기가 잘못됨"}, 400)
+        }
+        let allowed = []
+        for r in table {
+            let params = match_route(r, parts)
+            if params == nil { continue }
+            if r.method != req.method and r.method != "*" and not (r.method == "GET" and req.method == "HEAD") {
+                allowed += [r.method]
+                continue
+            }
+            try {
+                return (r.handler)({...req, params: params, route: r.key})
+            } catch e {
+                if type(e) == "Map" and get(e, "kind") == "http" {
+                    return json({error: e.message}, e.status)
+                }
+                throw e
+            }
+        }
+        if len(allowed) == 0 { return json({error: "없는 경로"}, 404) }
+        if req.method == "OPTIONS" { return {status: 204, headers: {Allow: join(unique(allowed), ", ")}} }
+        return merge(json({error: "허용하지 않는 메서드"}, 405), {headers: {
+            "Content-Type": "application/json",
+            Allow: join(unique(allowed), ", ")
+        }})
+    }
+}
+
+// 라우트 맵의 경로 앞에 붙인다: http.router({...http.prefix("/api", api), ...pages})
+fn prefix(path: str, routes: map) {
+    let out = {}
+    for key, handler in routes {
+        let i = find(key, " ")
+        let rest = key[i + 1:]
+        out[key[:i + 1] + path + (if rest == "/" { "" } else { rest })] = handler
+    }
+    return out
+}
+
+// 디렉터리의 파일을 보내는 처리기. 경로는 {이름...}으로 받은 것을 쓴다.
+fn files(root: str, index: str = "index.html") {
+    return fn(req) {
+        let rel = ""
+        for v in values(req.params) { rel = v }
+        for p in split(rel, "/") {
+            if p == ".." or starts_with(p, ".") or contains(p, "\\") or contains(p, "\0") {
+                throw error(404, "없는 파일")
+            }
+        }
+        let path = path_join(root, rel)
+        let info = file_info(path)
+        if info != nil and info.type == "dir" {
+            path = path_join(path, index)
+            info = file_info(path)
+        }
+        if info == nil or info.type != "file" { throw error(404, "없는 파일") }
+        return {file: path}
+    }
+}
+
+// ── 감싸는 것 (미들웨어): 처리기를 받아 처리기를 돌려준다 ──
+
+// 요청마다 한 줄씩 기록한다.
+fn logged(handler: fn) {
+    return fn(req) {
+        let start = now_ms()
+        let status = 500
+        try {
+            let r = handler(req)
+            status = if type(r) == "Map" { get(r, "status", 200) } else if r == nil { 204 } else { 200 }
+            return r
+        } finally {
+            print_err(f"{format_time(start)} {req.method} {req.url} {status} {now_ms() - start}ms")
+        }
+    }
+}
+
+// 다른 사이트의 브라우저 코드가 부를 수 있게 한다 (CORS).
+fn cors(handler: fn, origin: str = "*", methods: str = "GET, POST, PUT, PATCH, DELETE", headers: str = "Content-Type, Authorization") {
+    return fn(req) {
+        let allow = {"Access-Control-Allow-Origin": origin}
+        if origin != "*" { allow["Vary"] = "Origin" }
+        if req.method == "OPTIONS" and has(req.headers, "access-control-request-method") {
+            return {status: 204, headers: {
+                ...allow,
+                "Access-Control-Allow-Methods": methods,
+                "Access-Control-Allow-Headers": headers,
+                "Access-Control-Max-Age": "600"
+            }}
+        }
+        return with_headers(handler(req), allow)
+    }
+}
+
+// 응답에 헤더를 더한다 (처리기가 돌려준 것이 어떤 꼴이든).
+fn with_headers(response, extra: map) {
+    let r = if type(response) == "Map" { response } else { ({body: response}) }
+    return {...r, headers: {...extra, ...(get(r, "headers") ?? {})}}
+}
+
+// ── 시험 ──
+
+// 비어 있는 포트에 서버를 띄우고 test("http://127.0.0.1:포트")를 부른 뒤 서버를 멈춘다.
+fn with_server(handler: fn, test: fn) {
+    let ready = channel()
+    let server = spawn http_serve("127.0.0.1:0", handler, {on_listen: addr => send(ready, addr)})
+    try {
+        return test("http://" + recv(ready))
+    } finally {
+        cancel(server)
+    }
+}
+
+// ── 클라이언트 ──
+
+// 실패하면 간격을 두 배씩 늘려 다시 해 본다: http.retry(() => http_get(url))
+// 네트워크 에러와 429·5xx 응답을 실패로 본다. 서버가 retry-after를 주면 그만큼 기다린다.
+fn retry(call: fn, times: int = 3, wait_ms: int = 500) {
+    let pause = wait_ms
+    for i in range(times) {
+        let last = i == times - 1
+        let after = nil
+        try {
+            let r = call()
+            let failed = type(r) == "Map" and (get(r, "status", 0) == 429 or get(r, "status", 0) >= 500)
+            if last or not failed { return r }
+            after = get(r.headers, "retry-after")
+        } catch e {
+            if last or type(e) != "Map" or not (get(e, "kind") in ["io", "timeout"]) { throw e }
+        }
+        sleep(if after != nil and regex_match(after, "^\\d{1,4}$") { int(after) * 1000 } else { pause + random_int(0, pause) })
+        pause *= 2
+    }
+}

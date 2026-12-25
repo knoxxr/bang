@@ -726,6 +726,8 @@ pub struct FnInfo {
     pub doc: Option<String>,
     /// 매개변수마다: 타입, 설명, 상수 기본값
     pub params: Vec<ParamInfo>,
+    /// `...나머지` 매개변수의 이름, 타입, 설명
+    pub rest: Option<(String, ParamInfo)>,
     pub ret: Option<Type>,
 }
 

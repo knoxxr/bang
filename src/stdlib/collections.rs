@@ -270,12 +270,17 @@ pub(crate) fn b_has(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
     }
 }
 
-/// 60: get(map, key[, default]) — default를 생략하면 nil
+/// 60: get(map, key[, default]) / get(list, i[, default]) — default를 생략하면 nil
 pub(crate) fn b_get(_vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Res {
     let default = if args.len() > 2 { args.pop().unwrap_or_default() } else { VmValue::Nil };
     match &args[0] {
         VmValue::Map(m) => Ok(map_lookup(m, &args[1])?.cloned().unwrap_or(default)),
-        other => Err(wrong("get", "Map", other, span)),
+        VmValue::List(l) => {
+            let i = int_of("get", &args[1], span)?;
+            let at = if i < 0 { i.checked_add(l.len() as i64) } else { Some(i) };
+            Ok(at.and_then(|i| l.get(usize::try_from(i).ok()?)).cloned().unwrap_or(default))
+        }
+        other => Err(wrong("get", "Map 또는 List", other, span)),
     }
 }
 

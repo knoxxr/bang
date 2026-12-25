@@ -219,6 +219,28 @@ pub fn may_read(name: &str, path: &Path) -> Result<(), String> {
     }
 }
 
+/// 이 경로에 써도 되는가 (경로가 옵션 안에 들어 있는 함수가 직접 확인한다).
+pub fn may_write(name: &str, path: &Path) -> Result<(), String> {
+    match ACTIVE.get() {
+        Some(p) if !path_allowed(&p.write, &p.write_roots, &path.to_string_lossy()) => {
+            let t = path.display();
+            Err(format!("권한 없음: {name}()의 write '{t}' — 허용하려면 --allow-write={t} (또는 상위 디렉터리)"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// 이 서버에 연결해도 되는가 (리다이렉트로 정해지는 곳).
+pub fn may_connect(name: &str, host: &str, port: u16) -> Result<(), String> {
+    match ACTIVE.get() {
+        Some(p) if !net_allowed(&p.net, host, Some(port)) => {
+            let t = format!("{host}:{port}");
+            Err(format!("권한 없음: {name}()의 net '{t}' — 허용하려면 --allow-net={host} (또는 {t})"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// 빌트인 호출 전에 권한을 확인한다. 권한 모드가 아니면 항상 통과.
 /// 인자 타입이 틀린 호출은 여기서 막지 않는다 — 빌트인이 argument 에러를 낸다(그때는 아무 일도 일어나지 않음).
 pub fn check(name: &str, args: &[VmValue]) -> Result<(), String> {
@@ -279,7 +301,7 @@ pub fn check(name: &str, args: &[VmValue]) -> Result<(), String> {
             write(str_at(args, 0))?;
             write(str_at(args, 1))
         }
-        "tcp_listen" | "tcp_connect" | "serve_event" => net_addr(str_at(args, 0)),
+        "tcp_listen" | "tcp_connect" | "serve_event" | "http_serve" => net_addr(str_at(args, 0)),
         "http_get" | "http_post" => net_url(str_at(args, 0)),
         "http_request" => net_url(str_at(args, 1)),
         "proc_run" => {
@@ -305,7 +327,7 @@ pub fn check(name: &str, args: &[VmValue]) -> Result<(), String> {
         },
         // 모듈 불러오기는 코드 적재라 허용하되, .bang 소스만 (다른 파일을 import로 읽어 에러 메시지로 새게 하지 않음)
         "import" => match str_at(args, 0) {
-            Some(s) if (s.contains('/') || s.contains('\\')) && !s.ends_with(".bang") => {
+            Some(s) if (s.contains('/') || s.contains('\\')) && !s.ends_with(".bang") && !s.starts_with("std/") => {
                 Err(format!("권한 없음: 권한 모드에서 import()는 .bang 파일만 불러올 수 있음, '{s}'"))
             }
             _ => Ok(()),
