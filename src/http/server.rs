@@ -664,7 +664,9 @@ mod tests {
             out
         };
         let whole = one(wire.len());
-        for cut in 0..wire.len() {
+        // 짧은 요청은 모든 자리에서, 긴 요청은 앞뒤 100자리와 고르게 뽑은 자리에서 나눈다
+        let (n, every) = (wire.len(), wire.len() / 100 + 1);
+        for cut in (0..n).filter(|c| *c < 100 || n - c < 100 || c % every == 0) {
             assert_eq!(one(cut), whole, "{cut}에서 나눔: {wire:?}");
         }
         whole

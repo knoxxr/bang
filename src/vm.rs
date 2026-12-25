@@ -496,7 +496,8 @@ impl Vm {
                 false
             });
             self.tasks.append(&mut recent);
-            self.tasks_limit = (self.tasks.len() * 2).max(64);
+            // 끝난 작업의 결과(클 수 있다)가 많이 쌓이기 전에 다시 훑는다 — 훑는 비용은 spawn마다 몇 개꼴이다
+            self.tasks_limit = self.tasks.len() + (self.tasks.len() / 8).max(64);
         }
     }
 
@@ -543,6 +544,11 @@ impl Vm {
     // ------------------------------------------------------------------
     // 예외·되감기
     // ------------------------------------------------------------------
+
+    /// 지금 실행 중인 함수가 직접 실행된 파일의 것인가 (모듈의 함수에는 파일 이름이 적혀 있다).
+    pub(crate) fn in_main_file(&self) -> bool {
+        self.frames.last().is_none_or(|f| f.closure.func.file.is_none())
+    }
 
     pub(crate) fn current_span(&self) -> Span {
         self.frames.last().map_or(Span::new(0, 0), frame_span)

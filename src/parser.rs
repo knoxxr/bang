@@ -377,7 +377,8 @@ impl Parser {
             TokenKind::Try => self.parse_try(span),
             TokenKind::Throw => self.parse_throw(span),
             // 문장 자리의 { 는 블록 (표현식 자리의 { 는 맵 리터럴)
-            TokenKind::LBrace => {
+            // `{name: ...}`는 블록일 수 없다 — 값을 내는 갈래(if 식·match)의 맵 리터럴이다
+            TokenKind::LBrace if !self.at_map_literal() => {
                 let block = self.parse_block()?;
                 self.consume_stmt_end();
                 Some(Stmt { kind: StmtKind::Block(block), span })
@@ -1234,7 +1235,7 @@ impl Parser {
     fn parse_if_expr(&mut self, span: Span) -> Option<Expr> {
         self.advance(); // if
         let cond = self.parse_expr()?;
-        let then = self.parse_block()?;
+        let then = self.parse_value_block()?;
         if !matches!(self.peek(), TokenKind::Else) {
             self.error_at(span, "if 식에는 else 갈래가 필요합니다 (값을 내야 하므로)");
             return None;
@@ -1245,9 +1246,20 @@ impl Parser {
             let inner = self.parse_if_expr(inner_span)?;
             Block { stmts: vec![Stmt { kind: StmtKind::Expr(inner), span: inner_span }], span: inner_span }
         } else {
-            self.parse_block()?
+            self.parse_value_block()?
         };
         Some(Expr { kind: ExprKind::IfExpr { cond: Box::new(cond), then, else_ }, span })
+    }
+
+    /// if 식의 갈래: 마지막 자리의 `{}`는 빈 블록이 아니라 빈 맵이다.
+    fn parse_value_block(&mut self) -> Option<Block> {
+        let mut b = self.parse_block()?;
+        if let Some(last) = b.stmts.last_mut() {
+            if matches!(&last.kind, StmtKind::Block(inner) if inner.stmts.is_empty()) {
+                last.kind = StmtKind::Expr(Expr { kind: ExprKind::Map(Vec::new()), span: last.span });
+            }
+        }
+        Some(b)
     }
 
     fn parse_lambda(&mut self, span: Span) -> Option<Expr> {

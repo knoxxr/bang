@@ -579,6 +579,15 @@ pub fn nearest<'a>(name: &str, names: impl Iterator<Item = &'a str>) -> Option<&
     names.map(|c| (typos(name, c), c)).filter(|(d, _)| (1..=limit).contains(d)).min_by_key(|(d, _)| *d).map(|(_, c)| c)
 }
 
+/// "그런 매개변수가 없음" — 오타 같으면 비슷한 이름을, 아니면 있는 이름을 모두 알려 준다.
+pub fn no_param<'a>(who: &str, name: &str, params: impl Iterator<Item = &'a str> + Clone) -> String {
+    let hint = match nearest(name, params.clone()) {
+        Some(near) => format!("— '{near}'을(를) 쓰려던 것 아닌가요?"),
+        None => format!("(있는 것: {})", params.collect::<Vec<_>>().join(", ")),
+    };
+    format!("{who}(): '{name}'라는 매개변수가 없음 {hint}")
+}
+
 /// 편집 거리 (넣기·빼기·바꾸기·이웃한 두 글자 뒤바꿈). 대소문자만 다르면 1.
 fn typos(a: &str, b: &str) -> usize {
     let (x, y): (Vec<char>, Vec<char>) = (a.to_lowercase().chars().collect(), b.to_lowercase().chars().collect());

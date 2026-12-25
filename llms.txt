@@ -151,12 +151,12 @@ cancel(f)                                   // Future 취소 (is_done(f)로 확�
 - 취소·시한은 안에서 catch로 잡히지 않는다(finally는 실행됨). `timeout(...)`을 부른 쪽에서 잡는다.
 - `print`만 Future를 깊게 해소해 표시한다.
 
-## 내장 함수 (168개)
+## 내장 함수 (170개)
 
 기본: `print(...)` `str(x)` `int(x[, 진법])` `float(x)` `bool(x)` `len(x)` `type(x)`
 `assert(cond[,msg])` `assert_eq(actual, expected)` `exit([code])` `input()`→str, EOF면 nil `print_err(...)` `args()`→[스크립트, 인자...] `range([s,]e[,step])`
 
-타입: `schema(T)`→JSON Schema 맵 `validate(T, v)`→v 또는 type 에러 `fn_info(f)`→{name, doc, params, returns}
+타입: `schema(T)`→JSON Schema 맵 `validate(T, v)`→v 또는 type 에러 `fn_info(f)`→{name, doc, params, returns} `is_main()`→직접 실행된 파일이면 true `capture(f)`→{value, output}(print한 것을 모음)
 
 리스트/이터러블: `push(l,x)`→새 list `pop(l)` `sort(l)` `sort_by(l,keyfn)` `reverse(l)`
 `map(l,f)` `filter(l,f)` `reduce(l,f,init)` `any(l,f)` `all(l,f)` `flat(l)` `enumerate(l[, 시작])`
@@ -230,6 +230,11 @@ CSV: `csv_parse(text)`→[[str]] `csv_stringify(rows)`→text
   `throw http.error(404, "메시지")` `http.cookies(req)` `http.cookie(name, value)` `http.logged(h)` `http.cors(h)` `http.escape(s)`
   `http.with_server(handler, fn(base) { http_get(base + "/") })`(시험용) `http.retry(() => http_get(url))`
 - `let cli = import("std/cli")`: `cli.run(f)` / `cli.run({name: f, ...})` — 함수의 매개변수·타입·기본값·주석에서 명령줄 인자와 --help를 만든다
+- `let claude = import("std/claude")`: `claude.ask("질문"[, {system, model, effort, output: 타입, tools: [함수], approve, on_text, max_turns}])`→글(output을 주면 검사된 값).
+  `claude.chat({system})`→`c.ask(...)` 이어지는 대화. `claude.run(messages, tools = [...])`→`{text, value, messages, usage}`. `claude.file("a.pdf")`. 열쇠는 ANTHROPIC_API_KEY
+- `let mcp = import("std/mcp")`: `mcp.serve([함수])` stdio 서버, `mcp.handler([함수])` http_serve·라우터용, `mcp.with_client(["명령", ...] | url, fn(c) { c.tools(); c.call("이름", {입력}) })`
+  코드 없이: `bang mcp [--sandbox 등] [--http 주소] 파일.bang` — 설명 주석이 있는 함수를 모두 도구로
+- `let tool = import("std/tool")`: `tool.of(f)`→`{name, description, schema, returns, call}`, `tool.of_module(m)`, `tool.image(bytes, "image/png")`(도구가 돌려주는 그림)
 - `let log = import("std/log")`: `log.info(msg[, {항목}])` debug·warn·error, `log.with({항목})`
 
 ## 관용구

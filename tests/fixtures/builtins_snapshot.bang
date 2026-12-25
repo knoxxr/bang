@@ -77,3 +77,5 @@ print(hash("sha1", "abc").bytes_to_hex(), hmac("md5", "k", "v").bytes_to_hex())
 print(base64_encode("hi?"), base64_decode("aGk_").bytes_to_str(), url_encode("a b"), url_decode("a%20b"))
 print(json_stringify(url_parse("http://h/p?q=1")), len(random_bytes(4)), len(uuid()))
 print(parse_time("2026-12-25T00:00:00Z"), format_time(0, "%H:%M", "+09:00"), {a: 1, b: 2}.omit("a"))
+// Phase 72
+print(capture(() => print("모음")), is_main())

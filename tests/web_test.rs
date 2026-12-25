@@ -648,7 +648,8 @@ fn embedded_modules_in_errors_and_sandbox() {
     // 내장 모듈의 소스 줄도 보여 준다
     assert!(err.contains("[std/http ") && err.contains("throw {kind: \"argument\""), "{err}");
     let o = bang("import(\"std/nope\")").output().unwrap();
-    assert!(text(&o.stderr).contains("표준 모듈이 없음: 'std/nope' (가능: std/cli, std/http, std/log)"));
+    assert!(text(&o.stderr)
+        .contains("표준 모듈이 없음: 'std/nope' (가능: std/claude, std/cli, std/http, std/log, std/mcp, std/tool)"));
 }
 
 /// 화살표 뒤의 `{`는 블록일 수 없는 모양이면 맵이다.

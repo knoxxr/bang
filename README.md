@@ -124,6 +124,7 @@ bang build   <파일>       컴파일 검증 + 통계
 bang parse   <파일>       AST 출력
 bang tokenize <파일>      토큰 출력 (디버그)
 bang test   [경로...]     테스트 실행 (*_test.bang / test_*.bang 의 test_* 함수, 실패 시 exit 1)
+bang mcp    [권한·한도] [--http 주소] <파일>   파일의 함수를 AI 도구로 내놓는 MCP 서버
 bang fmt     [--check] [경로...]   들여쓰기 정규화 (줄 안 내용은 바꾸지 않음)
 bang repl                 대화형 셸
 bang version              버전 출력
@@ -144,6 +145,37 @@ bang test --sandbox                                               # 테스트도
 
 경로는 심볼릭 링크·`..`를 풀어 비교하고, `spawn`·콜백 등 어떤 경로로 불러도 같은 검사를 받습니다.
 OS 수준 격리는 아니므로 `--allow-run=sh`처럼 범용 실행기는 허가하지 마세요 (SPEC 17장).
+
+### AI의 도구를 함수로
+
+설명 주석과 타입이 있는 함수는 그대로 AI의 도구가 됩니다. 스키마를 따로 쓰지 않고, 모델이 준 입력은 부르기 전에 타입으로 검사합니다.
+
+```bang
+// notes.bang
+// 메모에서 글자를 찾는다
+fn search(
+    text: str, // 찾을 글자
+    limit: int = 10,
+) -> list[str] {
+    return filter(split(read_file("notes.txt"), "\n"), line => text in line)[:limit]
+}
+```
+
+```bash
+bang mcp --allow-read=notes.txt notes.bang     # Claude Desktop·Claude Code 등이 쓰는 MCP 서버
+```
+
+```bang
+let claude = import("std/claude")
+let notes = import("notes")
+type Todos = list[{title: str, due?: str}]
+
+let todos = claude.ask("메모에서 할 일을 뽑아 줘", {tools: [notes.search], output: Todos})
+for t in todos { print(t.title) }              // 타입으로 검사된 값
+```
+
+전체 예제: [`examples/agent.bang`](examples/agent.bang). 열쇠: `ant auth login` 뒤 `export ANTHROPIC_AUTH_TOKEN=$(ant auth print-credentials --access-token)`
+([ant CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)), 또는 `ANTHROPIC_API_KEY`.
 
 ## 예제
 
@@ -209,7 +241,7 @@ let sorted = sort(xs)  // sorted = [1, 2, 3], xs 는 그대로
 | 경로 | `path_join(a, b, ...)` `path_basename(p)` `path_dirname(p)` `path_ext(p)` `path_abs(p)` |
 | CSV | `csv_parse(text)` → `[[str]]` `csv_stringify(rows)` |
 | 웹 서버 | `http_serve(addr, handler[, options])` — 요청마다 새 작업, keep-alive·스트리밍(SSE)·파일·정상 종료. 라우터·JSON·CORS는 `import("std/http")` |
-| 표준 모듈 | `import("std/http")` `import("std/cli")`(함수 → 명령줄 도구) `import("std/log")` — 실행 파일에 들어 있음 |
+| 표준 모듈 | `import("std/http")` `import("std/cli")`(함수 → 명령줄 도구) `import("std/log")` `import("std/claude")`(Claude API) `import("std/mcp")`(MCP 서버·클라이언트) `import("std/tool")` — 실행 파일에 들어 있음 |
 | 이벤트 서버(이전 방식) | `serve_event(addr, handler)` — 논블로킹 이벤트 루프(단일 스레드 멀티플렉싱). `handler: fn(req)->resp_str` ⚠️ 단일 스레드라 CPU 무거운/블로킹 핸들러는 루프를 막음(상세·한계는 docs/SPEC.md 6.4-3) |
 | JSON | `json_parse(s)` `json_stringify(v)` |
 | 정규식 | `regex_match(s,pat)` `regex_find(s,pat)` `regex_find_all(s,pat)` `regex_replace(s,pat,문자열 또는 함수)` `regex_groups(s,pat)` `regex_groups_all(s,pat)` `regex_split(s,pat)` `regex_escape(s)` (언제나 선형 시간) |
@@ -435,6 +467,9 @@ print(f"fetched {len(pages)} pages")
   (also `--allow-write`, `--allow-run`, `--allow-env`). Not OS-level isolation (SPEC §17).
 - **LLM APIs**: `http_post(url, body, headers, {"timeout_ms": 120000, "on_line": fn(line) {...}})` streams
   responses line by line; see [`examples/llm_fanout.bang`](examples/llm_fanout.bang).
+- **Functions are AI tools.** Any documented, typed function can be handed to Claude (`import("std/claude")`) or served over
+  MCP with `bang mcp file.bang` - schemas come from the signature, inputs are validated before the call, and `--sandbox` /
+  `--allow-*` decide what a tool may touch. See [`examples/agent.bang`](examples/agent.bang).
 - **Honest limits**: on one core bang is roughly on par with CPython — calls and arithmetic 1.3–1.6× faster, strings, maps and
   callbacks 1.5–1.7× slower ([benchmarks](bench/README.md));
   memory is reference-counted with a generational cycle collector (see SPEC §15); the experimental native compiler

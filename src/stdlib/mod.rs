@@ -237,6 +237,8 @@ pub static BUILTINS: &[Builtin] = &[
     b("db_close", 1, 1, db::b_db_close), // 165
     b("temp_dir", 0, 0, fs::b_temp_dir), // 166
     b("http_serve", 2, 3, serve::b_http_serve), // 167
+    b("capture", 1, 1, core::b_capture), // 168
+    b("is_main", 0, 0, core::b_is_main), // 169
 ];
 
 /// 이름 → 번호.
@@ -275,6 +277,7 @@ pub fn takes_callback(name: &str) -> bool {
             | "sort_by"
             | "parallel_map"
             | "timeout"
+            | "capture"
             | "race"
             | "regex_replace"
             | "proc_run"

@@ -24,9 +24,12 @@ fn pristine() -> &'static Mutex<HashMap<String, VmValue>> {
 
 /// 실행 파일에 들어 있는 표준 모듈 (Phase 71): `import("std/http")`.
 const EMBEDDED: &[(&str, &str)] = &[
+    ("std/claude", include_str!("std/claude.bang")),
     ("std/cli", include_str!("std/cli.bang")),
     ("std/http", include_str!("std/http.bang")),
     ("std/log", include_str!("std/log.bang")),
+    ("std/mcp", include_str!("std/mcp.bang")),
+    ("std/tool", include_str!("std/tool.bang")),
 ];
 
 fn embedded(name: &str) -> Option<&'static str> {

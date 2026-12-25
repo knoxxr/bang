@@ -802,9 +802,7 @@ impl Resolver {
             let positional = args.len() - named.len();
             for (i, (n, at)) in named.iter().enumerate() {
                 let msg = match params.iter().position(|p| p == n) {
-                    None => {
-                        format!("{who}(): '{n}'라는 매개변수가 없음 (있는 것: {})", params.join(", "))
-                    }
+                    None => crate::types::no_param(who, n, params.iter().map(|p| &**p)),
                     Some(p) if p < positional || named[..i].iter().any(|(m, _)| m == n) => {
                         format!("{who}(): 매개변수 '{n}'에 값이 두 번 전달됨")
                     }

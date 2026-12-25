@@ -415,7 +415,8 @@ let text = match event {
 
 **if 식** (Phase 47): 표현식 자리의 `if c { a } else { b }`는 값을 낸다. 각 갈래의 **마지막 문장이
 식**이어야 하며 그 값이 결과다(앞 문장은 자유). `else`는 필수이고 `else if` 체인을 쓸 수 있다.
-문장 자리의 `if`는 기존 if 문이다.
+문장 자리의 `if`는 기존 if 문이다. 갈래의 값이 맵이면 그대로 쓴다: `if c { {a: 1} } else { {} }` — 마지막 자리의 `{}`는 빈 맵이고,
+`{이름: …}`처럼 블록일 수 없는 모양은 맵이다(Phase 72).
 
 ```bang
 let label = if score >= 90 { "A" } else if score >= 80 { "B" } else { "C" }
@@ -1500,6 +1501,8 @@ http_serve("127.0.0.1:8080", handle, {on_listen: addr => print("http://" + addr)
 | `with_server(처리기, fn(base))` | 빈 포트에 띄워 시험하고 멈춘다 |
 | `retry(fn[, 횟수, 간격ms])` | 네트워크 에러·429·5xx면 간격을 늘려 다시 한다 (`retry-after`를 따른다) |
 
+라우트 이름에서 메서드를 빼면(`"/mcp"`) 모든 메서드를 받는다(Phase 72).
+
 ### 22.2 `std/cli`
 
 `cli.run(f)`는 함수 하나를, `cli.run({이름: f, …})`는 하위 명령들을 명령줄 도구로 만든다. 이름·타입·기본값·설명은 `fn_info`에서 읽는다.
@@ -1516,3 +1519,82 @@ http_serve("127.0.0.1:8080", handle, {on_listen: addr => print("http://" + addr)
 `bang run`은 Ctrl-C(SIGINT)와 SIGTERM을 받으면 프로그램을 **취소**한다(6장의 취소와 같다): 기다리던 일이 깨어나고, `finally`가
 실행되고, 서버는 처리 중인 요청을 마친 뒤 멈춘다. 종료 코드는 128 + 신호 번호(130, 143). 신호를 한 번 더 받으면 바로 끝난다.
 `input()`도 기다리는 중에 취소할 수 있다(Unix).
+
+## 24. AI: 모델과 도구 (Phase 72)
+
+세 모듈이 하나의 생각을 나눠 맡는다: **함수 하나가 명령줄 도구이자 AI의 도구다.** 이름·위 주석·매개변수 타입에서 설명과 입력
+스키마가 나오고(`fn_info`), 부를 때 같은 타입으로 입력을 검사한다. 모델이 틀린 값을 주면 함수는 실행되지 않고 모델이 에러를 읽는다.
+
+### 24.1 `std/claude` — Claude API
+
+```bang
+let claude = import("std/claude")
+
+type Answer = {city: str, reason: str}
+
+// 도시의 현재 기온(섭씨)
+fn temperature(city: str) { return http_get(f"https://weather.example/{url_encode(city)}").body }
+
+let a = claude.ask("서울과 부산 중 어디가 더 추워?", {tools: [temperature], output: Answer})
+print(a.city)
+```
+
+| 이름 | 뜻 |
+|---|---|
+| `ask(질문[, 옵션])` | 답의 글. `output`을 주면 그 타입으로 검사한 값. 질문은 글 또는 글과 `file(...)`의 리스트 |
+| `run(messages, …)` | 대화 전체를 다룬다 → `{text, value, messages, usage, stop_reason, model}`. 옵션은 이름 있는 인자 |
+| `chat([옵션])` | 이어지는 대화: `c.ask(...)`, `c.messages()`, `c.usage()` |
+| `file(경로)` | 질문에 넣을 그림(png·jpg·gif·webp)·PDF·글 파일 |
+| `send(요청 본문, …)` | 요청 하나를 그대로 보내고 메시지 맵을 받는다 (위의 것들이 쓰는 바닥) |
+
+| 옵션 | 기본값 | 뜻 |
+|---|---|---|
+| `system` | | 시스템 프롬프트 |
+| `model` | `"claude-opus-5-6"` | |
+| `effort` | 기본 모델은 `"medium"` | `low`·`medium`·`high`·`xhigh`·`max` |
+| `output` | | 답의 타입. API가 그 모양을 강제하고, 받은 값을 `validate`로 다시 검사한다 |
+| `tools` | `[]` | 함수, `{name, description, schema, call}` 맵, MCP 클라이언트의 `tools()`, 서버 도구(`{type: "web_search_…", name: …}`) |
+| `approve` | | `fn(이름, 입력) → bool`. `false`면 부르지 않고 모델에 거절을 알린다 |
+| `parallel_tools` | `false` | 함께 온 도구 호출을 `parallel_map`으로. 도구가 바깥 변수를 바꾸지 않을 때만 켠다(작업 격리) |
+| `on_text` | | 글을 생성되는 대로 조각조각 받는 `fn(글)` |
+| `max_turns` · `max_tokens` | 50 · 64000 | 도구를 되풀이하는 횟수 · 답 하나의 길이 |
+| `timeout_ms` · `retries` | 120000 · 2 | 이만큼 아무것도 오지 않으면 끊긴 것 · 붐빔(408·409·429·5xx)과 연결 끊김을 다시 보내는 횟수 |
+| `cache` | 도구가 있거나 대화가 이어지면 켬 | 앞부분 캐시 |
+| `body` `betas` `headers` | | 그 밖의 요청 항목(값이 `nil`이면 그 항목을 뺀다)·베타·헤더 |
+| `api_key` `base_url` | 환경 변수 | `ANTHROPIC_API_KEY`(없으면 `ANTHROPIC_AUTH_TOKEN`), `ANTHROPIC_BASE_URL` |
+
+- `output`에는 자기 자신을 품은 타입과 `map`을 쓸 수 없다(API가 받지 않는다) — 필드를 적은 타입이나 `list[{key: str, value: T}]`로 바꾼다.
+- 도구가 던진 에러는 프로그램을 끝내지 않고 모델에 글로 전해진다. 도구는 `tool.image(bytes, "image/png")`로 그림도 돌려줄 수 있다.
+- 에러(모두 `catch` 가능): `api`(`status`·`type`·`code`·`request_id`), `refusal`(모델이 거절 — `category`), `truncated`(답이 잘림 — `text`),
+  `limit`(`max_turns`를 넘음 — `messages`), `type`(답이 `output`에 맞지 않음), `io`·`timeout`.
+- 기본 모델은 거절했을 때 같은 요청 안에서 다른 모델이 이어받게 하는 `fallbacks`를 켜서 보낸다. 끄려면 `body: {fallbacks: nil}`.
+  `claude-opus-5-6`은 30일 데이터 보존이 필요하다 — 보존하지 않기로 계약한 조직은 `claude-opus-5-5`를 쓴다.
+- 권한 모드에서는 `--allow-net=api.anthropic.com --allow-env=ANTHROPIC_API_KEY`가 필요하다.
+
+### 24.2 `std/mcp` — Model Context Protocol
+
+`bang mcp 파일.bang`은 그 파일에서 **설명 주석이 있는 함수**를 모두 도구로 내놓는 서버가 된다(`_`로 시작하는 이름은 빼고). 주석이 없는
+함수는 내부 함수로 본다. 기본은 stdio, `--http 주소`는 HTTP. 권한·한도 플래그를 그대로 받으므로 도구가 할 수 있는 일을 실행하는 쪽이 정한다.
+
+| 이름 | 뜻 |
+|---|---|
+| `serve(도구들[, {name, version, instructions}])` | stdio 서버. 호출마다 새 작업에서 돈다 — 느린 도구가 다른 호출을 막지 않고, 호출끼리 변수를 공유하지 않는다. 취소 알림을 받으면 그 작업을 취소한다 |
+| `handler(도구들[, 옵션, origins = […]])` | `http_serve`·라우터에 붙이는 처리기. 브라우저 요청은 이 컴퓨터의 페이지이거나 `origins`에 있을 때만 받는다. 인증은 감싸는 함수로 |
+| `with_client(대상, fn(c)[, headers=, env=, cwd=, timeout_ms=])` | 대상은 실행할 명령(리스트) 또는 URL. `c.tools()`, `c.call(이름, 입력)`, `c.info`, `c.instructions`. 끝나면 서버를 정리한다 |
+
+- 요청마다 판을 적어 보내는 방식(2026-07-28)과 `initialize`로 시작하는 이전 방식(2024-11-05 ~ 2025-11-25)을 서버·클라이언트 모두 안다.
+- 도구의 `print`는 stderr로 간다 — stdout은 프로토콜이 쓴다. 반환 타입이 레코드면 `outputSchema`와 `structuredContent`도 보낸다.
+- 도구가 실패하면 `call`은 `{kind: "tool"}`, 프로토콜 에러는 `{kind: "mcp", code}`를 던진다.
+- 도구만 다룬다. 리소스·프롬프트·서버가 되묻는 요청(sampling 등)은 없다.
+
+### 24.3 `std/tool`
+
+`of(f)`는 함수를 `{name, description, schema, returns, call}` 맵으로, `of_module(m)`은 모듈의 설명 주석 있는 함수들을 도구 목록으로
+만든다. 다른 회사의 모델에 도구를 넘길 때도 이 맵에서 만들면 된다. `run(도구, 입력)`은 실패도 값으로 준다(`{ok, value}`/`{ok, error}`).
+
+### 24.4 `capture`와 `is_main`
+
+- `capture(f)` → `{value, output}`: `f`를 부르는 동안(시작한 작업까지) `print`한 것을 화면 대신 글로 모은다. `f`가 실패하면 모은 것을
+  원래 가던 곳으로 내보내고 에러를 던진다.
+- `is_main()`: 이 파일이 직접 실행됐으면 `true`, `import`됐으면 `false`. 한 파일을 명령줄 도구이자 모듈로 쓸 때 쓴다:
+  `if is_main() { cli.run(...) }`.

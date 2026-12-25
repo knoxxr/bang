@@ -45,6 +45,7 @@ fn real_main() {
         "new" => cmd_new(&args[2..]),
         "test" => cmd_test(&args[2..]),
         "fmt" => cmd_fmt(&args[2..]),
+        "mcp" => cmd_mcp(&args[2..]),
         "help" | "--help" | "-h" => print_usage(),
         "version" | "--version" | "-V" => print_version(),
         other => {
@@ -88,19 +89,20 @@ fn print_usage() {
     eprintln!("  repl             대화형 셸(REPL) 시작");
     eprintln!("  test [권한·한도] [경로...]  테스트 실행: *_test.bang / test_*.bang 파일의 test_* 함수");
     eprintln!("  fmt [--check] [경로...]  들여쓰기 정규화 (--check: 바뀔 파일만 보고, exit 1)");
+    eprintln!("  mcp [권한·한도] [--http <주소>] <파일>  파일의 함수를 AI 도구로 내놓는 MCP 서버 (기본: stdio)");
     eprintln!("  new <디렉토리>   새 프로젝트 스캐폴딩 (main.bang + bang.toml)");
     eprintln!("  add <이름> <git-url[@rev]>  의존성 추가 (bang.toml + bang_modules/ 설치)");
     eprintln!("  install          bang.toml의 모든 의존성 설치");
     eprintln!("  version          버전 출력");
     eprintln!("  help             도움말 출력");
     eprintln!();
-    eprintln!("권한 (run/test, 파일 앞에 — 하나라도 주면 허가한 것만 가능):");
+    eprintln!("권한 (run/test/mcp, 파일 앞에 — 하나라도 주면 허가한 것만 가능):");
     eprintln!("  --sandbox                 아무것도 허가하지 않음");
     eprintln!("  --allow-read[=경로,..]    파일 읽기       --allow-write[=경로,..]  파일 쓰기");
     eprintln!("  --allow-net[=호스트[:포트],..]  네트워크  --allow-run[=프로그램,..]  proc_run");
     eprintln!("  --allow-env[=이름,..]     환경 변수       --allow-all              전부");
     eprintln!();
-    eprintln!("한도 (run/test, 파일 앞에 — 넘으면 limit 에러로 끝남):");
+    eprintln!("한도 (run/test/mcp, 파일 앞에 — 넘으면 limit 에러로 끝남):");
     eprintln!("  --max-time=10s            실행 시간 (ms, s, m, h)");
     eprintln!("  --max-memory=256m         메모리 (k, m, g)");
 }
@@ -250,21 +252,71 @@ fn cmd_run(args: &[String]) {
         return;
     }
 
-    let resolve_result = bang::resolver::resolve(&prog);
-    for w in &resolve_result.warnings {
-        emit(&diag(Severity::Warning, "resolve", w.message.clone(), w.to_string(), w.span, &source), &source);
-    }
-    if !resolve_result.errors.is_empty() {
-        for e in &resolve_result.errors {
-            emit(&diag(Severity::Error, "resolve", e.message.clone(), e.to_string(), e.span, &source), &source);
-        }
-        process::exit(1);
-    }
+    resolve_or_exit(&prog, &source);
 
     let root = bang::limits::install(limits);
     bang::signals::install(&root);
     let _root = bang::task::enter(root);
     run_vm_program(&prog, &source, path);
+}
+
+/// 파일에서 설명 주석이 있는 함수를 MCP 도구로 내놓는다. 실제 일은 std/mcp의 serve_file이 한다.
+fn cmd_mcp(args: &[String]) {
+    let mut perms = bang::permissions::Permissions::default();
+    let mut sandboxed = false;
+    let mut limits = bang::limits::Limits::default();
+    let mut http = None;
+    let mut path = None;
+    let usage = |m: &str| -> ! {
+        eprintln!("오류: {m}");
+        eprintln!("사용법: bang mcp [권한·한도] [--http <주소>] <파일.bang>");
+        process::exit(1);
+    };
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if guard_flag(arg, &mut perms, &mut sandboxed, &mut limits) {
+            continue;
+        }
+        if arg == "--http" {
+            http = Some(it.next().unwrap_or_else(|| usage("--http 뒤에 주소가 필요합니다 (예: 127.0.0.1:8000)")));
+        } else if arg.starts_with('-') || path.is_some() {
+            usage(&format!("알 수 없는 인자: {arg}"));
+        } else {
+            path = Some(arg.as_str());
+        }
+    }
+    let Some(path) = path else { usage("파일 경로가 필요합니다") };
+    // 문법·이름 오류는 서버를 띄우기 전에 소스 줄과 함께 보여 준다
+    let source = read_source(path);
+    set_diag(0, path);
+    resolve_or_exit(&lex_and_parse(&source, path), &source);
+
+    bang::stdlib::set_script_args(vec![path.to_string()]);
+    if sandboxed {
+        bang::permissions::install(perms);
+    }
+    let full = std::path::absolute(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.into());
+    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+    let http = http.map_or("nil".into(), |a| quote(a));
+    let driver = format!("import(\"std/mcp\").serve_file({}, {http})\n", quote(&full));
+    let root = bang::limits::install(limits);
+    bang::signals::install(&root);
+    let _root = bang::task::enter(root);
+    run_vm_program(&lex_and_parse(&driver, "-"), &driver, "-");
+}
+
+/// 이름·인자 수 검사. 경고는 보여 주고, 오류가 있으면 끝낸다.
+fn resolve_or_exit(prog: &bang::ast::Program, source: &str) {
+    let resolved = bang::resolver::resolve(prog);
+    for w in &resolved.warnings {
+        emit(&diag(Severity::Warning, "resolve", w.message.clone(), w.to_string(), w.span, source), source);
+    }
+    for e in &resolved.errors {
+        emit(&diag(Severity::Error, "resolve", e.message.clone(), e.to_string(), e.span, source), source);
+    }
+    if !resolved.errors.is_empty() {
+        process::exit(1);
+    }
 }
 
 /// 권한(--sandbox, --allow-*)과 한도(--max-*) 플래그면 반영하고 true. 잘못된 값이면 끝낸다.

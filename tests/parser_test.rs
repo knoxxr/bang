@@ -46,7 +46,7 @@ fn test_all_examples_parse_without_error() {
         count += 1;
     }
 
-    assert_eq!(count, 22, "examples/ 에 .bang 파일 22개 기대, {count}개 발견");
+    assert_eq!(count, 23, "examples/ 에 .bang 파일 23개 기대, {count}개 발견");
 }
 
 // =============================================================================

@@ -1209,7 +1209,7 @@ fn bind_named(
         let Some(i) = f.params.iter().take(f.arity).position(|p| *k == **p) else {
             return Err(err(
                 kind::ARGUMENT,
-                format!("{who}(): '{k}'라는 매개변수가 없음 (있는 것: {})", f.params.join(", ")),
+                crate::types::no_param(who, &k.to_string(), f.params.iter().map(|p| &**p)),
             ));
         };
         if i < args.len() && !matches!(args[i], VmValue::Undef) {

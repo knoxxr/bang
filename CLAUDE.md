@@ -91,7 +91,7 @@ src/
   http/         HTTP/1.1 (Phase 71) — mod.rs(머리·본문 해석 공용), client.rs(연결 재사용·리다이렉트·프록시·TLS), server.rs(http_serve의
                 이벤트 루프). bang 값과 잇는 곳은 stdlib/net.rs·stdlib/serve.rs
   signals       종료 신호 → 프로그램 취소 (Phase 71). 두 번째 신호는 즉시 종료
-  std/*.bang    실행 파일에 들어가는 표준 모듈 (Phase 71): std/http·std/cli·std/log. 등록은 module.rs EMBEDDED. bang fmt로 정리해 둘 것
+  std/*.bang    실행 파일에 들어가는 표준 모듈 (Phase 71~72): std/http·std/cli·std/log·std/tool·std/claude·std/mcp. 등록은 module.rs EMBEDDED. bang fmt로 정리해 둘 것
   pkg/          bang.toml 매니페스트 파서 (Phase 23, bang add/install)
   conn          끊을 수 있는 소켓 I/O (Phase 69) — 논블로킹 소켓 + 취소로 깨울 수 있는 대기. 새 네트워크 코드는 이것을 쓴다
   limits        실행 한도 (Phase 69) — --max-time/--max-memory, 할당량을 세는 전역 할당기
@@ -104,7 +104,7 @@ docs/PHILOSOPHY.md 헌법(9조 + 영구 거부 목록 + 거절의 기록). 기�
 docs/VISION.md  활성화 계획(철학+GTM 종합). P0~P2 실행 로드맵.
 docs/TUTORIAL.md 진행형 입문 튜토리얼 (먼저 읽는 문서).
 docs/GUIDE.md   사용자 가이드 (초기 버전 기준 — 최신은 TUTORIAL/SPEC).
-wiki/           GitHub Wiki 사용자 매뉴얼 원본(한국어 15페이지). 사용자에게 보이는 동작이 바뀌면 함께 갱신하고
+wiki/           GitHub Wiki 사용자 매뉴얼 원본(한국어 16페이지). 사용자에게 보이는 동작이 바뀌면 함께 갱신하고
                 python3 wiki/tools/verify_wiki.py 로 검증(bang 블록 실행·출력 비교 + 내부 링크 검사).
                 게시: sh wiki/tools/publish.sh (위키 push 권한 필요).
 정본 실행 엔진: VM. SPEC의 의미는 VM 기준이며, 다른 백엔드는 미지원 기능에서 명확한 에러를 내야 한다.
@@ -888,3 +888,13 @@ Value는 Clone + Send를 만족해야 한다(스레드 이동 가능). 데이터
              (동작 변경) HTTP 요청이 리다이렉트를 따라간다(이전: 3xx를 그대로 돌려줌 — redirects: 0).
              (고친 결함) proc_run이 stderr가 많은 프로그램에서 교착(Phase 70에서 생김) — 모으기만 하는 파이프는 한도 없이 읽는다.
              회귀: tests/web_test.rs +25. 문서: SPEC 12장 갱신·21~23장 신설, 위키 "웹 서비스와 명령줄 도구", 예제 web_api.bang.
+✅ Phase 72 — AI: 모델과 도구 — v0.57.0
+             std/tool(함수 → 도구 맵, 회사 중립), std/claude(Claude API: ask·chat·run·file·send — 스트림 조립·재시도·타입에 맞는 답·
+               도구 되풀이·승인·거절/잘림 에러), std/mcp(서버 serve·handler, 클라이언트 with_client — 2026-07-28 무상태 방식과
+               initialize 방식 모두). bang mcp [권한·한도] [--http 주소] 파일: 설명 주석이 있는 함수를 모두 도구로.
+             빌트인 168 capture(f)→{value, output}, 169 is_main().
+             언어: if 식 갈래의 맵 리터럴(`if c { {a: 1} } else { {} }`). 이름 있는 인자 오타 제안(types::no_param).
+               라우터 이름에서 메서드를 빼면 모든 메서드.
+             확인: 공식 MCP SDK(TypeScript v1·v2)의 클라이언트·서버와 stdio·HTTP, 새 방식·이전 방식으로 직접 붙여 봄(저장소 테스트에는 없음).
+               Claude API는 가짜 서버로만 시험했다 — 실제 호출은 비용이 들어 사용자 승인 후.
+             회귀: tests/ai_test.rs +16. 문서: SPEC 24장 신설, 위키 "AI 도구와 에이전트", 예제 agent.bang.

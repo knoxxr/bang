@@ -197,6 +197,40 @@ pub(crate) fn b_print_err(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Resul
     Ok(VmValue::Nil)
 }
 
+/// 168: capture(f) → {value, output} — f를 부르는 동안(시작한 작업까지) print한 것을 화면 대신 글로 모은다.
+/// f가 실패하면 모은 것을 원래 가던 곳으로 내보내고 에러를 그대로 던진다 — 출력이 사라지지 않게.
+pub(crate) fn b_capture(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    use crate::vm::Output;
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let outer = std::mem::replace(&mut vm.output, Output::Capture(lines.clone()));
+    let r = vm.call_value(&args[0], [], span).and_then(|v| auto_resolve(v, span));
+    vm.output = outer;
+    let lines = std::mem::take(&mut *lines.lock().unwrap_or_else(|p| p.into_inner()));
+    match r {
+        Ok(value) => {
+            let mut text = lines.join("\n");
+            if !lines.is_empty() {
+                text.push('\n');
+            }
+            let mut m = crate::omap::OrderedMap::new();
+            m.insert("value", value);
+            m.insert("output", VmValue::str(text));
+            Ok(VmValue::map(m))
+        }
+        Err(e) => {
+            for line in lines {
+                vm.output.write_line(line).map_err(|m| RuntimeError::new(m, span).with_kind(kind::IO))?;
+            }
+            Err(e)
+        }
+    }
+}
+
+/// 169: is_main() → 이 파일이 직접 실행된 프로그램인가 (import된 모듈이면 false)
+pub(crate) fn b_is_main(vm: &mut Vm, _args: Vec<VmValue>, _span: Span) -> Result<VmValue, RuntimeError> {
+    Ok(VmValue::Bool(vm.in_main_file()))
+}
+
 /// 스크립트 인자 (Phase 62): `bang app.bang a b` → ["app.bang", "a", "b"] (Python sys.argv와 같은 모양).
 /// CLI가 실행 전에 한 번 설정한다. 설정되지 않았으면(REPL·bang test·라이브러리로 쓸 때) 빈 리스트.
 static SCRIPT_ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();

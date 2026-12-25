@@ -88,7 +88,7 @@ fn cookie(name: str, value: str, max_age: int? = nil, path: str = "/", http_only
 // ── 라우터 ──
 
 fn parse_route(key: str, handler) {
-    let m = regex_groups(key, "^([A-Z]+|\\*) (/.*)$")
+    let m = regex_groups(key, "^(?:([A-Z]+|\\*) )?(/.*)$")
     if m == nil {
         throw {kind: "argument", message: f"라우트는 \"GET /경로\" 꼴이어야 함: '{key}'"}
     }
@@ -113,7 +113,7 @@ fn parse_route(key: str, handler) {
             throw {kind: "argument", message: f"{{이름...}}은 경로 끝에만 쓸 수 있음: '{key}'"}
         }
     }
-    return {method: m[1], segments: segments, rank: rank, handler: handler, key: key}
+    return {method: m[1] ?? "*", segments: segments, rank: rank, handler: handler, key: key}
 }
 
 // 맞으면 {이름: 값} 맵, 아니면 nil
@@ -139,7 +139,7 @@ fn match_route(route: map, parts: list) {
 //
 // - {이름}은 / 사이 한 칸, {이름...}은 나머지 전부와 맞고 req.params에 들어간다.
 // - 여럿이 맞으면 글자가 정해진 쪽이 이긴다 ("/users/me"가 "/users/{id}"보다 먼저).
-// - 맞는 경로가 없으면 404, 메서드만 다르면 405. HEAD는 GET 처리기가 받는다. "* /경로"는 모든 메서드.
+// - 맞는 경로가 없으면 404, 메서드만 다르면 405. HEAD는 GET 처리기가 받는다. 메서드 없이 "/경로"만 쓰면 모든 메서드.
 // - 처리기가 http.error(...)를 던지면 그 상태로 답한다: {"error": 메시지}
 fn router(routes: map) {
     let table = []
