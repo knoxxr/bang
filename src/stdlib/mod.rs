@@ -8,9 +8,12 @@
 //! resolver(이름·인자 수 검사)와 VM(디스패치)이 모두 이 테이블 하나를 읽는다.
 //! 빌트인 추가 절차와 명명 규칙은 CLAUDE.md "빌트인 추가 절차" 참고.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 use crate::lexer::token::Span;
 use crate::runtime::RuntimeError;
-use crate::vm::{Vm, VmValue};
+use crate::vm::{map_lookup, Vm, VmValue};
 
 mod bytes;
 mod collections;
@@ -32,15 +35,15 @@ pub use string::{apply_format, parse_format_spec, FormatSpec};
 
 mod prelude {
     pub(crate) use crate::lexer::token::Span;
-    pub(crate) use crate::runtime::{BangChannel, RuntimeError};
+    pub(crate) use crate::omap::{Key, OrderedMap};
+    pub(crate) use crate::runtime::{kind, BangChannel, RuntimeError};
     pub(crate) use crate::vm::*;
     pub(crate) use std::cmp::Ordering;
     pub(crate) use std::sync::{Arc, Mutex, OnceLock};
 }
 
-/// 빌트인 구현 시그니처. `stop_depth`는 콜백(사용자 함수)을 부르는 빌트인이
-/// VM 실행 루프를 어디까지 돌릴지 정할 때 쓴다.
-pub type BuiltinFn = fn(&mut Vm, Vec<VmValue>, Span, usize) -> Result<VmValue, RuntimeError>;
+/// 빌트인 구현 시그니처. 사용자 콜백은 `vm.call_value(&f, [인자], span)`으로 부른다.
+pub type BuiltinFn = fn(&mut Vm, Vec<VmValue>, Span) -> Result<VmValue, RuntimeError>;
 
 /// 빌트인 한 개의 정의 — 이름·인자 수·구현이 한 곳에 있다.
 pub struct Builtin {
@@ -192,7 +195,114 @@ pub static BUILTINS: &[Builtin] = &[
 
 /// 이름 → 번호.
 pub fn builtin_index(name: &str) -> Option<usize> {
-    BUILTINS.iter().position(|b| b.name == name)
+    static INDEX: OnceLock<HashMap<&'static str, usize>> = OnceLock::new();
+    INDEX.get_or_init(|| BUILTINS.iter().enumerate().map(|(i, b)| (b.name, i)).collect()).get(name).copied()
+}
+
+/// 네트워크·프로세스·입력을 기다리며 스레드를 멈출 수 있는 내장 함수인가 (스케줄러가 다른 워커를 준비한다).
+pub(crate) fn may_block(idx: usize) -> bool {
+    static TABLE: OnceLock<Vec<bool>> = OnceLock::new();
+    let blocks = |n: &str| {
+        n.starts_with("http_")
+            || (n.starts_with("tcp_") && !matches!(n, "tcp_listen" | "tcp_close" | "tcp_set_timeout"))
+            || matches!(n, "proc_run" | "input" | "serve_event")
+    };
+    TABLE.get_or_init(|| BUILTINS.iter().map(|b| blocks(b.name)).collect()).get(idx).copied().unwrap_or(false)
+}
+
+/// 사용자 함수를 인자로 받아 부르는 내장 함수인가.
+pub fn takes_callback(name: &str) -> bool {
+    matches!(
+        name,
+        "map"
+            | "filter"
+            | "reduce"
+            | "any"
+            | "all"
+            | "sort_by"
+            | "parallel_map"
+            | "http_post"
+            | "http_request"
+            | "serve_event"
+            | "import"
+    )
+}
+
+// ── 빠른 길 ─────────────────────────────────────────────────────────────────
+//
+// 아주 자주 불리는 순수 내장 함수는 인자를 벡터로 옮기지 않고 레지스터에서 바로 읽는다.
+// 흔한 경우가 아니면(타입이 다름, Future 등) None을 돌려주고 원래 구현이 처리한다 — 의미는 언제나 원래 구현이 정한다.
+
+pub type FastFn = fn(&[VmValue]) -> Option<VmValue>;
+
+/// 번호 → 빠른 구현.
+pub(crate) fn fast_table() -> &'static [Option<FastFn>] {
+    static TABLE: OnceLock<Vec<Option<FastFn>>> = OnceLock::new();
+    TABLE.get_or_init(|| BUILTINS.iter().map(|b| fast(b.name)).collect())
+}
+
+fn fast(name: &str) -> Option<FastFn> {
+    use VmValue::*;
+    Some(match name {
+        "len" => |a| match a {
+            [List(v)] => Some(Int(v.len() as i64)),
+            [Str(s)] => Some(Int(s.char_len() as i64)),
+            [Map(m)] => Some(Int(m.len() as i64)),
+            [Bytes(b)] => Some(Int(b.len() as i64)),
+            _ => None,
+        },
+        "get" => |a| match a {
+            [Map(m), k @ (Str(_) | Int(_)), d] if !matches!(d, Future(_)) => {
+                Some(map_lookup(m, k).ok()?.unwrap_or(d).clone())
+            }
+            _ => None,
+        },
+        "has" => |a| match a {
+            [Map(m), k @ (Str(_) | Int(_))] => Some(Bool(map_lookup(m, k).ok()?.is_some())),
+            _ => None,
+        },
+        "str" => |a| match a {
+            [Str(s)] => Some(Str(s.clone())),
+            [Int(n)] => Some(VmValue::str(n.to_string())),
+            _ => None,
+        },
+        "int" => |a| match a {
+            [Int(n)] => Some(Int(*n)),
+            [Float(x)] => Some(Int(*x as i64)),
+            _ => None,
+        },
+        "float" => |a| match a {
+            [Float(x)] => Some(Float(*x)),
+            [Int(n)] => Some(Float(*n as f64)),
+            _ => None,
+        },
+        "abs" => |a| match a {
+            [Int(n)] => n.checked_abs().map(Int),
+            [Float(x)] => Some(Float(x.abs())),
+            _ => None,
+        },
+        "min" => |a| match a {
+            [Int(x), Int(y)] => Some(Int(*x.min(y))),
+            _ => None,
+        },
+        "max" => |a| match a {
+            [Int(x), Int(y)] => Some(Int(*x.max(y))),
+            _ => None,
+        },
+        "ord" => |a| match a {
+            [Str(s)] => s.chars().next().map(|c| Int(c as i64)),
+            _ => None,
+        },
+        "idiv" => |a| match a {
+            [Int(x), Int(y)] if *y > 0 => Some(Int(x.div_euclid(*y))),
+            _ => None,
+        },
+        "sqrt" => |a| match a {
+            [Float(x)] if *x >= 0.0 => Some(Float(x.sqrt())),
+            _ => None,
+        },
+        _ => return None,
+    })
 }
 
 /// 등록된 빌트인 개수.
@@ -212,13 +322,29 @@ pub fn categorize_error(name: &str, e: RuntimeError) -> RuntimeError {
     if e.kind != kind::ERROR {
         return e;
     }
-    let k = if name.starts_with("file_") || name.starts_with("dir_") || name.starts_with("tcp_")
-        || name.starts_with("proc_") || name.starts_with("env_")
-        || matches!(name, "read_file" | "write_file" | "list_dir" | "is_dir" | "file_exists"
-            | "http_get" | "http_post" | "http_request" | "serve_event" | "input" | "path_abs")
-    {
+    let k = if name.starts_with("file_")
+        || name.starts_with("dir_")
+        || name.starts_with("tcp_")
+        || name.starts_with("proc_")
+        || name.starts_with("env_")
+        || matches!(
+            name,
+            "read_file"
+                | "write_file"
+                | "list_dir"
+                | "is_dir"
+                | "file_exists"
+                | "http_get"
+                | "http_post"
+                | "http_request"
+                | "serve_event"
+                | "input"
+                | "path_abs"
+        ) {
         kind::IO
-    } else if name.starts_with("json_") || name.starts_with("regex_") || name.starts_with("bytes_")
+    } else if name.starts_with("json_")
+        || name.starts_with("regex_")
+        || name.starts_with("bytes_")
         || name.starts_with("csv_")
         || matches!(name, "int" | "float" | "chr" | "ord")
     {

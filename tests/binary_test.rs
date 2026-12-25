@@ -32,7 +32,8 @@ fn test_file_size() {
     fs::write(&path, &data).unwrap();
 
     let script = format!("print(file_size(\"{}\"))", path_str(&path));
-    let out = Command::new(BANG).arg("-")
+    let out = Command::new(BANG)
+        .arg("-")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -48,7 +49,8 @@ fn test_file_size() {
 /// file_size 가 없는 파일이면 에러(비정상 종료).
 #[test]
 fn test_file_size_missing_errors() {
-    let out = Command::new(BANG).arg("-")
+    let out = Command::new(BANG)
+        .arg("-")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -73,7 +75,10 @@ fn test_tcp_send_file_binary_roundtrip() {
     let addr = format!("127.0.0.1:{port}");
 
     let script = tmp("server", "bang");
-    fs::write(&script, format!(r#"
+    fs::write(
+        &script,
+        format!(
+            r#"
 let path = "{}"
 fn handle(conn) {{
     let req = tcp_read_until(conn, "\r\n\r\n")
@@ -88,9 +93,15 @@ while true {{
     let conn = tcp_accept(server)
     spawn handle(conn)
 }}
-"#, path_str(&bin), addr)).unwrap();
+"#,
+            path_str(&bin),
+            addr
+        ),
+    )
+    .unwrap();
 
-    let mut child: Child = Command::new(BANG).arg(&script)
+    let mut child: Child = Command::new(BANG)
+        .arg(&script)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()

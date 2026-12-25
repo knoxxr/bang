@@ -153,10 +153,7 @@ impl Parser {
             self.advance();
             Some(span)
         } else {
-            self.error_at(
-                span,
-                &format!("'{expected}' 기대, '{}' 발견", self.peek()),
-            );
+            self.error_at(span, &format!("'{expected}' 기대, '{}' 발견", self.peek()));
             None
         }
     }
@@ -175,7 +172,9 @@ impl Parser {
     /// 문장 종결자 소비: Newline → 소비, `}` / Eof → 소비 안 함, 그 외 → 에러+복구
     fn consume_stmt_end(&mut self) {
         match self.peek() {
-            TokenKind::Newline => { self.advance(); }
+            TokenKind::Newline => {
+                self.advance();
+            }
             TokenKind::RBrace | TokenKind::Eof => {}
             _ => {
                 let span = self.peek_span();
@@ -218,7 +217,9 @@ impl Parser {
         if !self.enter_nest() {
             self.exit_nest();
             // 진행 보장: 여는 '{'를 소비해 무한루프 방지
-            if matches!(self.peek(), TokenKind::LBrace) { self.advance(); }
+            if matches!(self.peek(), TokenKind::LBrace) {
+                self.advance();
+            }
             return None;
         }
         let r = self.parse_block_inner();
@@ -275,14 +276,12 @@ impl Parser {
         match self.peek().clone() {
             TokenKind::Let => self.parse_let(span),
             // fn 다음이 Ident 면 이름있는 함수 선언, LParen 이면 람다 표현식 문장
-            TokenKind::Fn if matches!(self.peek_n(1), TokenKind::Ident(_)) => {
-                self.parse_fn_decl(span)
-            }
-            TokenKind::If       => self.parse_if(span),
-            TokenKind::While    => self.parse_while(span),
-            TokenKind::For      => self.parse_for(span),
-            TokenKind::Return   => self.parse_return(span),
-            TokenKind::Break    => {
+            TokenKind::Fn if matches!(self.peek_n(1), TokenKind::Ident(_)) => self.parse_fn_decl(span),
+            TokenKind::If => self.parse_if(span),
+            TokenKind::While => self.parse_while(span),
+            TokenKind::For => self.parse_for(span),
+            TokenKind::Return => self.parse_return(span),
+            TokenKind::Break => {
                 self.advance();
                 self.consume_stmt_end();
                 Some(Stmt { kind: StmtKind::Break, span })
@@ -293,10 +292,10 @@ impl Parser {
                 Some(Stmt { kind: StmtKind::Continue, span })
             }
             TokenKind::Parallel => self.parse_parallel(span),
-            TokenKind::Try      => self.parse_try(span),
-            TokenKind::Throw    => self.parse_throw(span),
+            TokenKind::Try => self.parse_try(span),
+            TokenKind::Throw => self.parse_throw(span),
             // 문장 자리의 { 는 블록 (표현식 자리의 { 는 맵 리터럴)
-            TokenKind::LBrace   => {
+            TokenKind::LBrace => {
                 let block = self.parse_block()?;
                 self.consume_stmt_end();
                 Some(Stmt { kind: StmtKind::Block(block), span })
@@ -307,7 +306,7 @@ impl Parser {
 
     fn parse_let(&mut self, span: Span) -> Option<Stmt> {
         self.advance(); // let
-        // 분해 선언: let [a, b] = expr
+                        // 분해 선언: let [a, b] = expr
         if matches!(self.peek(), TokenKind::LBracket) {
             self.advance(); // [
             let mut names = Vec::new();
@@ -354,9 +353,7 @@ impl Parser {
         let body = self.parse_block()?;
         self.consume_stmt_end();
         let func = Expr {
-            kind: ExprKind::Function {
-                name: Some(name.clone()), params, param_types, param_defaults, ret_type, body,
-            },
+            kind: ExprKind::Function { name: Some(name.clone()), params, param_types, param_defaults, ret_type, body },
             span,
         };
         Some(Stmt { kind: StmtKind::Let { name, ty: None, value: func }, span })
@@ -380,9 +377,7 @@ impl Parser {
         let else_ = if matches!(self.peek(), TokenKind::Else) {
             self.advance(); // else
             Some(self.parse_else_body()?)
-        } else if matches!(self.peek(), TokenKind::Newline)
-            && matches!(self.peek_n(1), TokenKind::Else)
-        {
+        } else if matches!(self.peek(), TokenKind::Newline) && matches!(self.peek_n(1), TokenKind::Else) {
             self.advance(); // Newline
             self.advance(); // else
             Some(self.parse_else_body()?)
@@ -428,7 +423,7 @@ impl Parser {
 
     fn parse_return(&mut self, span: Span) -> Option<Stmt> {
         self.advance(); // return
-        // 값 없는 return: 다음이 Newline / } / Eof
+                        // 값 없는 return: 다음이 Newline / } / Eof
         let value = if matches!(self.peek(), TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof) {
             None
         } else {
@@ -449,9 +444,7 @@ impl Parser {
         self.advance(); // try
         let body = self.parse_block()?;
         // catch — 같은 줄 또는 Newline 하나 건너도 허용
-        if matches!(self.peek(), TokenKind::Newline)
-            && matches!(self.peek_n(1), TokenKind::Catch)
-        {
+        if matches!(self.peek(), TokenKind::Newline) && matches!(self.peek_n(1), TokenKind::Catch) {
             self.advance(); // newline
         }
         self.expect(&TokenKind::Catch)?;
@@ -621,18 +614,12 @@ impl Parser {
                     self.error_at(op_span, "대입 대상은 변수·인덱스·필드만 허용됩니다");
                 }
                 let value = self.parse_expr_bp(r_bp)?;
-                lhs = Expr {
-                    kind: ExprKind::Assign { target: Box::new(lhs), value: Box::new(value) },
-                    span: op_span,
-                };
+                lhs = Expr { kind: ExprKind::Assign { target: Box::new(lhs), value: Box::new(value) }, span: op_span };
             } else {
                 let op = token_to_binary_op(&op_tok);
                 let rhs = self.parse_expr_bp(r_bp)?;
                 let span = lhs.span;
-                lhs = Expr {
-                    kind: ExprKind::Binary { op, left: Box::new(lhs), right: Box::new(rhs) },
-                    span,
-                };
+                lhs = Expr { kind: ExprKind::Binary { op, left: Box::new(lhs), right: Box::new(rhs) }, span };
             }
         }
 
@@ -646,18 +633,11 @@ impl Parser {
     fn parse_index_or_slice(&mut self, lhs: Expr) -> Option<Expr> {
         let span = lhs.span;
         self.advance(); // [
-        let start = if matches!(self.peek(), TokenKind::Colon) {
-            None
-        } else {
-            Some(Box::new(self.parse_expr()?))
-        };
+        let start = if matches!(self.peek(), TokenKind::Colon) { None } else { Some(Box::new(self.parse_expr()?)) };
         if matches!(self.peek(), TokenKind::Colon) {
             self.advance(); // :
-            let end = if matches!(self.peek(), TokenKind::RBracket) {
-                None
-            } else {
-                Some(Box::new(self.parse_expr()?))
-            };
+            let end =
+                if matches!(self.peek(), TokenKind::RBracket) { None } else { Some(Box::new(self.parse_expr()?)) };
             self.expect(&TokenKind::RBracket)?;
             return Some(Expr { kind: ExprKind::Slice { target: Box::new(lhs), start, end }, span });
         }
@@ -673,10 +653,7 @@ impl Parser {
         self.advance(); // in
         let rhs = self.parse_expr_bp(10)?;
         let span = lhs.span;
-        Some(Expr {
-            kind: ExprKind::Binary { op: BinaryOp::NotIn, left: Box::new(lhs), right: Box::new(rhs) },
-            span,
-        })
+        Some(Expr { kind: ExprKind::Binary { op: BinaryOp::NotIn, left: Box::new(lhs), right: Box::new(rhs) }, span })
     }
 
     /// 복합 대입: x += e, v[i] -= e, m.f *= e
@@ -796,9 +773,18 @@ impl Parser {
         self.skip_newlines();
         while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
             let key = match self.peek().clone() {
-                TokenKind::Str(s) => { self.advance(); MapKey::Str(s) }
-                TokenKind::Ident(name) => { self.advance(); MapKey::Ident(name) }
-                TokenKind::Int(n) => { self.advance(); MapKey::Int(n) }
+                TokenKind::Str(s) => {
+                    self.advance();
+                    MapKey::Str(s)
+                }
+                TokenKind::Ident(name) => {
+                    self.advance();
+                    MapKey::Ident(name)
+                }
+                TokenKind::Int(n) => {
+                    self.advance();
+                    MapKey::Int(n)
+                }
                 TokenKind::Minus if matches!(self.peek_n(1), TokenKind::Int(_)) => {
                     self.advance(); // -
                     match self.advance().kind.clone() {
@@ -910,9 +896,10 @@ impl Parser {
         self.expect(&TokenKind::RParen)?;
         let ret_type = self.parse_ret_type()?;
         let body = self.parse_block()?;
-        Some(Expr { kind: ExprKind::Function {
-            name: None, params, param_types, param_defaults, ret_type, body,
-        }, span })
+        Some(Expr {
+            kind: ExprKind::Function { name: None, params, param_types, param_defaults, ret_type, body },
+            span,
+        })
     }
 
     // =========================================================================
@@ -943,37 +930,38 @@ impl Parser {
 /// 이항 연산자의 (left_bp, right_bp). None 이면 이항 연산자 아님.
 fn infix_bp(tok: &TokenKind) -> Option<(u8, u8)> {
     match tok {
-        TokenKind::Eq | TokenKind::PlusEq | TokenKind::MinusEq
-        | TokenKind::StarEq | TokenKind::SlashEq
-        | TokenKind::PercentEq                           => Some((2, 1)),   // 우결합
-        TokenKind::Or                                    => Some((3, 4)),
-        TokenKind::And                                   => Some((5, 6)),
-        TokenKind::EqEq | TokenKind::BangEq              => Some((7, 8)),
-        TokenKind::Lt | TokenKind::LtEq
-        | TokenKind::Gt | TokenKind::GtEq | TokenKind::In => Some((9, 10)),
-        TokenKind::Plus | TokenKind::Minus               => Some((11, 12)),
-        TokenKind::Star | TokenKind::Slash
-        | TokenKind::Percent                             => Some((13, 14)),
+        TokenKind::Eq
+        | TokenKind::PlusEq
+        | TokenKind::MinusEq
+        | TokenKind::StarEq
+        | TokenKind::SlashEq
+        | TokenKind::PercentEq => Some((2, 1)), // 우결합
+        TokenKind::Or => Some((3, 4)),
+        TokenKind::And => Some((5, 6)),
+        TokenKind::EqEq | TokenKind::BangEq => Some((7, 8)),
+        TokenKind::Lt | TokenKind::LtEq | TokenKind::Gt | TokenKind::GtEq | TokenKind::In => Some((9, 10)),
+        TokenKind::Plus | TokenKind::Minus => Some((11, 12)),
+        TokenKind::Star | TokenKind::Slash | TokenKind::Percent => Some((13, 14)),
         _ => None,
     }
 }
 
 fn token_to_binary_op(tok: &TokenKind) -> BinaryOp {
     match tok {
-        TokenKind::Plus    => BinaryOp::Add,
-        TokenKind::Minus   => BinaryOp::Sub,
-        TokenKind::Star    => BinaryOp::Mul,
-        TokenKind::Slash   => BinaryOp::Div,
+        TokenKind::Plus => BinaryOp::Add,
+        TokenKind::Minus => BinaryOp::Sub,
+        TokenKind::Star => BinaryOp::Mul,
+        TokenKind::Slash => BinaryOp::Div,
         TokenKind::Percent => BinaryOp::Mod,
-        TokenKind::EqEq    => BinaryOp::Eq,
-        TokenKind::BangEq  => BinaryOp::Ne,
-        TokenKind::Lt      => BinaryOp::Lt,
-        TokenKind::LtEq    => BinaryOp::Le,
-        TokenKind::Gt      => BinaryOp::Gt,
-        TokenKind::GtEq    => BinaryOp::Ge,
-        TokenKind::And     => BinaryOp::And,
-        TokenKind::Or      => BinaryOp::Or,
-        TokenKind::In      => BinaryOp::In,
+        TokenKind::EqEq => BinaryOp::Eq,
+        TokenKind::BangEq => BinaryOp::Ne,
+        TokenKind::Lt => BinaryOp::Lt,
+        TokenKind::LtEq => BinaryOp::Le,
+        TokenKind::Gt => BinaryOp::Gt,
+        TokenKind::GtEq => BinaryOp::Ge,
+        TokenKind::And => BinaryOp::And,
+        TokenKind::Or => BinaryOp::Or,
+        TokenKind::In => BinaryOp::In,
         _ => unreachable!("token_to_binary_op: {tok:?}"),
     }
 }
@@ -981,20 +969,17 @@ fn token_to_binary_op(tok: &TokenKind) -> BinaryOp {
 /// 복합 대입 토큰 → 연산자 (`+=` → Add ...). 복합 대입이 아니면 None.
 fn compound_assign_op(tok: &TokenKind) -> Option<BinaryOp> {
     match tok {
-        TokenKind::PlusEq    => Some(BinaryOp::Add),
-        TokenKind::MinusEq   => Some(BinaryOp::Sub),
-        TokenKind::StarEq    => Some(BinaryOp::Mul),
-        TokenKind::SlashEq   => Some(BinaryOp::Div),
+        TokenKind::PlusEq => Some(BinaryOp::Add),
+        TokenKind::MinusEq => Some(BinaryOp::Sub),
+        TokenKind::StarEq => Some(BinaryOp::Mul),
+        TokenKind::SlashEq => Some(BinaryOp::Div),
         TokenKind::PercentEq => Some(BinaryOp::Mod),
         _ => None,
     }
 }
 
 fn is_assign_target(expr: &Expr) -> bool {
-    matches!(
-        expr.kind,
-        ExprKind::Ident(_) | ExprKind::Index { .. } | ExprKind::Field { .. }
-    )
+    matches!(expr.kind, ExprKind::Ident(_) | ExprKind::Index { .. } | ExprKind::Field { .. })
 }
 
 // =============================================================================
@@ -1010,7 +995,9 @@ mod tests {
         let mut lex = Lexer::new(src);
         let tokens = lex.tokenize().expect("렉싱 실패");
         Parser::new(tokens).parse().unwrap_or_else(|errs| {
-            for e in &errs { eprintln!("{e}"); }
+            for e in &errs {
+                eprintln!("{e}");
+            }
             panic!("파싱 실패: {src:?}");
         })
     }
@@ -1139,15 +1126,13 @@ print(\"next\")
         // -x.f()  →  -(x.f())   (후위가 더 강함)
         let e = parse_expr_src("-x.f()");
         match &e.kind {
-            ExprKind::Unary { op: UnaryOp::Neg, expr } => {
-                match &expr.kind {
-                    ExprKind::Call { callee, args } => {
-                        assert!(args.is_empty());
-                        assert!(matches!(callee.kind, ExprKind::Field { .. }));
-                    }
-                    _ => panic!("Call 기대"),
+            ExprKind::Unary { op: UnaryOp::Neg, expr } => match &expr.kind {
+                ExprKind::Call { callee, args } => {
+                    assert!(args.is_empty());
+                    assert!(matches!(callee.kind, ExprKind::Field { .. }));
                 }
-            }
+                _ => panic!("Call 기대"),
+            },
             _ => panic!("Neg 기대"),
         }
     }
@@ -1317,12 +1302,10 @@ print(\"next\")
         let src = "if a {\n  x\n} else if b {\n  y\n} else {\n  z\n}";
         let prog = parse(src);
         match &prog.stmts[0].kind {
-            StmtKind::If { else_: Some(else_block), .. } => {
-                match &else_block.stmts[0].kind {
-                    StmtKind::If { .. } => {}
-                    _ => panic!("else if 는 If 노드여야 함"),
-                }
-            }
+            StmtKind::If { else_: Some(else_block), .. } => match &else_block.stmts[0].kind {
+                StmtKind::If { .. } => {}
+                _ => panic!("else if 는 If 노드여야 함"),
+            },
             _ => panic!("If-else-if 기대"),
         }
     }
@@ -1346,19 +1329,15 @@ print(\"next\")
     fn test_return_with_value() {
         let prog = parse("fn f() {\n  return 42\n}");
         match &prog.stmts[0].kind {
-            StmtKind::Let { value, .. } => {
-                match &value.kind {
-                    ExprKind::Function { body, .. } => {
-                        match &body.stmts[0].kind {
-                            StmtKind::Return(Some(e)) => {
-                                assert!(matches!(e.kind, ExprKind::Int(42)));
-                            }
-                            _ => panic!("Return(Some) 기대"),
-                        }
+            StmtKind::Let { value, .. } => match &value.kind {
+                ExprKind::Function { body, .. } => match &body.stmts[0].kind {
+                    StmtKind::Return(Some(e)) => {
+                        assert!(matches!(e.kind, ExprKind::Int(42)));
                     }
-                    _ => panic!("Function 기대"),
-                }
-            }
+                    _ => panic!("Return(Some) 기대"),
+                },
+                _ => panic!("Function 기대"),
+            },
             _ => panic!("Let 기대"),
         }
     }
@@ -1367,14 +1346,12 @@ print(\"next\")
     fn test_return_nil() {
         let prog = parse("fn f() {\n  return\n}");
         match &prog.stmts[0].kind {
-            StmtKind::Let { value, .. } => {
-                match &value.kind {
-                    ExprKind::Function { body, .. } => {
-                        assert!(matches!(body.stmts[0].kind, StmtKind::Return(None)));
-                    }
-                    _ => panic!(),
+            StmtKind::Let { value, .. } => match &value.kind {
+                ExprKind::Function { body, .. } => {
+                    assert!(matches!(body.stmts[0].kind, StmtKind::Return(None)));
                 }
-            }
+                _ => panic!(),
+            },
             _ => panic!(),
         }
     }

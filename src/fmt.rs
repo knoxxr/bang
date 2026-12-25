@@ -10,8 +10,8 @@
 //! 여러 줄 문자열(`"""..."""`)과 블록 주석(`/* ... */`)의 안쪽 줄은 한 글자도 바꾸지 않는다.
 //! 포맷 전후의 토큰열이 다르면(포매터 버그) 결과를 쓰지 않도록 [`format_source`]가 검증한다.
 
-use crate::lexer::Lexer;
 use crate::lexer::token::TokenKind;
+use crate::lexer::Lexer;
 
 const INDENT: &str = "    ";
 
@@ -104,7 +104,8 @@ fn scan_line(line: &str, start: Mode) -> LineScan {
                             continue;
                         }
                         // 한 줄 문자열: 닫는 따옴표까지 건너뜀
-                        let is_f = i > 0 && chars[i - 1] == 'f'
+                        let is_f = i > 0
+                            && chars[i - 1] == 'f'
                             && (i < 2 || !(chars[i - 2].is_alphanumeric() || chars[i - 2] == '_'));
                         last = "\"".into();
                         in_word = false;
@@ -117,8 +118,14 @@ fn scan_line(line: &str, start: Mode) -> LineScan {
                                     '\\' => i += 2,
                                     '{' if depth == 0 && chars.get(i + 1) == Some(&'{') => i += 2,
                                     '}' if depth == 0 && chars.get(i + 1) == Some(&'}') => i += 2,
-                                    '{' => { depth += 1; i += 1; }
-                                    '}' => { depth = depth.saturating_sub(1); i += 1; }
+                                    '{' => {
+                                        depth += 1;
+                                        i += 1;
+                                    }
+                                    '}' => {
+                                        depth = depth.saturating_sub(1);
+                                        i += 1;
+                                    }
                                     '"' if depth > 0 => {
                                         i += 1;
                                         while i < chars.len() && chars[i] != '"' {
@@ -126,7 +133,10 @@ fn scan_line(line: &str, start: Mode) -> LineScan {
                                         }
                                         i += 1;
                                     }
-                                    '"' => { i += 1; break; }
+                                    '"' => {
+                                        i += 1;
+                                        break;
+                                    }
                                     _ => i += 1,
                                 }
                             }
@@ -292,7 +302,8 @@ mod tests {
     #[test]
     fn multiline_constructs_preserved() {
         let src = "fn f() {\nlet s = \"\"\"\n   keep {\n  me   \n\"\"\"\n/*\n   comment {\n*/\nreturn s\n}\n";
-        let want = "fn f() {\n    let s = \"\"\"\n   keep {\n  me   \n\"\"\"\n    /*\n   comment {\n*/\n    return s\n}\n";
+        let want =
+            "fn f() {\n    let s = \"\"\"\n   keep {\n  me   \n\"\"\"\n    /*\n   comment {\n*/\n    return s\n}\n";
         assert_eq!(format_source(src).unwrap(), want);
     }
 

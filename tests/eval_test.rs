@@ -126,7 +126,10 @@ fn handle(mut c: TcpStream, mock: Arc<Mock>) {
     // 01: 첫 요청에 429 (retry-after 0) → 실행기가 다시 시도해야 함
     if id == "01_sum_evens" && !mock.rate_limited_once.swap(true, Ordering::SeqCst) {
         let b = r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#;
-        let _ = c.write_all(format!("HTTP/1.1 429 Too Many Requests\r\nretry-after: 0\r\nContent-Length: {}\r\n\r\n{b}", b.len()).as_bytes());
+        let _ = c.write_all(
+            format!("HTTP/1.1 429 Too Many Requests\r\nretry-after: 0\r\nContent-Length: {}\r\n\r\n{b}", b.len())
+                .as_bytes(),
+        );
         return;
     }
     let reference = std::fs::read_to_string(format!("{ROOT}/eval/tasks/{id}/reference.bang")).unwrap_or_default();
@@ -148,7 +151,10 @@ fn handle(mut c: TcpStream, mock: Arc<Mock>) {
         r#"{{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{{"type":"thinking","thinking":"","signature":"sig"}},{{"type":"text","text":"{}"}}],"stop_reason":"end_turn","usage":{{"input_tokens":120,"cache_read_input_tokens":4000,"output_tokens":60}}}}"#,
         json_escape(&text)
     );
-    let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", b.len()).as_bytes());
+    let _ = c.write_all(
+        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", b.len())
+            .as_bytes(),
+    );
 }
 
 #[test]
@@ -181,7 +187,15 @@ fn runner_end_to_end_against_mock_api() {
     assert!(out.contains("첫 시도 실패: 06_squares, 12_emails"), "{out}");
     // 토큰 합계: 과제 n개 첫 요청 + 수리 2번 (429 응답은 세지 않음)
     let calls = n + 2;
-    assert!(out.contains(&format!("토큰: 입력 {} (+ 캐시 읽기 {}) · 출력 {}", fmt_thousands(120 * calls), fmt_thousands(4000 * calls), fmt_thousands(60 * calls))), "{out}");
+    assert!(
+        out.contains(&format!(
+            "토큰: 입력 {} (+ 캐시 읽기 {}) · 출력 {}",
+            fmt_thousands(120 * calls),
+            fmt_thousands(4000 * calls),
+            fmt_thousands(60 * calls)
+        )),
+        "{out}"
+    );
     assert!(mock.saw_hint_in_repair.load(Ordering::SeqCst), "수리 요청에 테스트 출력·힌트가 담겨야 함");
     assert!(!mock.saw_bad_request.load(Ordering::SeqCst), "요청 형식(헤더·모델·캐시·llms.txt)이 잘못됨");
 }

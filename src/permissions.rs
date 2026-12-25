@@ -88,11 +88,7 @@ pub fn parse_flag(p: &mut Permissions, arg: &str) -> Result<bool, String> {
         "net" => &mut p.net,
         "run" => &mut p.run,
         "env" => &mut p.env,
-        other => {
-            return Err(format!(
-                "알 수 없는 권한 '--allow-{other}' (가능: read, write, net, run, env, all)"
-            ))
-        }
+        other => return Err(format!("알 수 없는 권한 '--allow-{other}' (가능: read, write, net, run, env, all)")),
     };
     match list {
         None => *slot = Allow::All,
@@ -263,13 +259,13 @@ pub fn check(name: &str, args: &[VmValue]) -> Result<(), String> {
         "proc_run" => {
             let prog = match args.first() {
                 Some(VmValue::List(l)) => match l.first() {
-                    Some(VmValue::Str(s)) => Some(s.clone()),
+                    Some(VmValue::Str(s)) => Some(s.as_str()),
                     _ => None,
                 },
                 _ => None,
             };
             match prog {
-                Some(prog) if !name_allowed(&p.run, &prog) => {
+                Some(prog) if !name_allowed(&p.run, prog) => {
                     Err(format!("권한 없음: proc_run()의 run '{prog}' — 허용하려면 --allow-run={prog}"))
                 }
                 _ => Ok(()),
@@ -283,9 +279,9 @@ pub fn check(name: &str, args: &[VmValue]) -> Result<(), String> {
         },
         // 모듈 불러오기는 코드 적재라 허용하되, .bang 소스만 (다른 파일을 import로 읽어 에러 메시지로 새게 하지 않음)
         "import" => match str_at(args, 0) {
-            Some(s) if (s.contains('/') || s.contains('\\')) && !s.ends_with(".bang") => Err(format!(
-                "권한 없음: 권한 모드에서 import()는 .bang 파일만 불러올 수 있음, '{s}'"
-            )),
+            Some(s) if (s.contains('/') || s.contains('\\')) && !s.ends_with(".bang") => {
+                Err(format!("권한 없음: 권한 모드에서 import()는 .bang 파일만 불러올 수 있음, '{s}'"))
+            }
             _ => Ok(()),
         },
         _ => Ok(()),

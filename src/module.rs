@@ -1,0 +1,143 @@
+//! import — 모듈 해석·실행·작업별 인스턴스 (Phase 67에서 vm.rs에서 분리).
+//!
+//! 모듈은 한 번만 실행된다. 처음 import한 작업이 그 인스턴스를 갖고, 갓 실행된 상태의 사본을 프로세스
+//! 전체 표에 남긴다. 다른 작업이 같은 모듈을 처음 import하면 다시 실행하지 않고 그 사본을 복사해 간다 —
+//! 그래서 모듈 안의 상태도 작업 사이에 공유되지 않는다 (헌법 1조).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::cycles::StateRef;
+use crate::isolate::Isolator;
+use crate::lexer::token::Span;
+use crate::omap::OrderedMap;
+use crate::runtime::{kind, RuntimeError};
+use crate::value::VmValue;
+use crate::vm::Vm;
+
+/// 갓 실행된 상태의 모듈 사본 (정규화 경로 → export 맵). 직접 쓰지 않고 항상 복사해 간다.
+fn pristine() -> &'static Mutex<HashMap<String, VmValue>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, VmValue>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 한 작업이 import한 모듈들. 모듈을 실행하는 하위 VM과 함께 쓴다.
+#[derive(Default)]
+pub(crate) struct Modules {
+    loaded: HashMap<String, VmValue>,
+    /// 실행 중인 모듈 (순환 import 감지)
+    loading: Vec<String>,
+}
+
+fn import_err(msg: String, span: Span) -> RuntimeError {
+    RuntimeError::new(format!("import(): {msg}"), span).with_kind(kind::IMPORT)
+}
+
+impl Vm {
+    pub(crate) fn import(&mut self, spec: &str, base: Option<&str>, span: Span) -> Result<VmValue, RuntimeError> {
+        let path = resolve_module(spec, base).ok_or_else(|| {
+            import_err(format!("모듈을 찾을 수 없음: '{spec}' (bang_modules/ 또는 BANG_PATH 확인)"), span)
+        })?;
+        let path = path.to_string_lossy().into_owned();
+        // 캐시 키: 정규화된 절대경로 (실패 시 해석된 경로)
+        let key =
+            std::fs::canonicalize(&path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.clone());
+        let mut m = self.modules.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(v) = m.loaded.get(&key) {
+            return Ok(v.clone());
+        }
+        if m.loading.contains(&key) {
+            return Err(import_err(format!("순환 import 감지: '{path}'"), span));
+        }
+        let ready = pristine().lock().unwrap_or_else(|p| p.into_inner()).get(&key).cloned();
+        if let Some(v) = ready {
+            let mut iso = Isolator::new();
+            let v = iso.isolate(v);
+            m.loaded.insert(key, v.clone());
+            drop(m);
+            self.adopt_states(iso.finish());
+            return Ok(v);
+        }
+        m.loading.push(key.clone());
+        drop(m);
+        let r = self.run_module(&path, span);
+        let mut m = self.modules.lock().unwrap_or_else(|p| p.into_inner());
+        m.loading.retain(|k| *k != key);
+        let v = r?;
+        m.loaded.insert(key.clone(), v.clone());
+        drop(m);
+        let mut iso = Isolator::new();
+        let copy = iso.isolate(v.clone());
+        iso.finish();
+        pristine().lock().unwrap_or_else(|p| p.into_inner()).entry(key).or_insert(copy);
+        Ok(v)
+    }
+
+    /// 모듈 파일을 읽어 하위 VM에서 실행하고 export 맵(최상위 이름 → 값, 선언 순서)을 만든다.
+    fn run_module(&mut self, path: &str, span: Span) -> Result<VmValue, RuntimeError> {
+        fn first<E: std::fmt::Display>(e: &[E]) -> String {
+            e.first().map(|x| x.to_string()).unwrap_or_default()
+        }
+        let source = std::fs::read_to_string(path).map_err(|e| import_err(format!("'{path}': {e}"), span))?;
+        let tokens = crate::lexer::Lexer::new(&source)
+            .tokenize()
+            .map_err(|e| import_err(format!("렉서 오류 in '{path}': {}", first(&e)), span))?;
+        let prog = crate::parser::Parser::new(tokens)
+            .parse()
+            .map_err(|e| import_err(format!("파서 오류 in '{path}': {}", first(&e)), span))?;
+        let out = crate::compiler::compile_with_file(&prog, Some(path))
+            .map_err(|e| import_err(format!("컴파일 오류 in '{path}': {}", first(&e)), span))?;
+        // 모듈의 최상위 print는 메인 프로그램 출력으로 보낸다. 모듈 표는 함께 쓴다.
+        let mut sub = Vm::new(0, self.output.clone());
+        sub.modules = self.modules.clone();
+        sub.run(out.main_fn).map_err(|e| {
+            let mut out = import_err(format!("모듈 실행 오류 in '{path}': {e}"), span);
+            out.trace = e.trace;
+            out
+        })?;
+        let mut map = OrderedMap::with_capacity(sub.globals.names.len());
+        for (i, name) in sub.globals.names.iter().enumerate() {
+            map.insert(name.as_str(), sub.globals.get(i).unwrap_or(VmValue::Nil));
+        }
+        self.adopt_states(vec![StateRef::Globals(sub.globals.clone())]);
+        Ok(VmValue::map(map))
+    }
+}
+
+/// import 모듈 해석. 바레 이름은 검색 경로에서 찾고, 경로/확장자가 있으면 직접 경로.
+pub(crate) fn resolve_module(spec: &str, base: Option<&str>) -> Option<PathBuf> {
+    // 기준 디렉터리: import를 쓴 파일이 있는 곳. 없으면(REPL·표준 입력) 현재 디렉터리.
+    let base: PathBuf = base.map(PathBuf::from).unwrap_or_default();
+    // 직접 경로: .bang 확장자나 경로 구분자 포함
+    if spec.ends_with(".bang") || spec.contains('/') || spec.contains('\\') {
+        return Some(base.join(spec)).filter(|p| p.is_file());
+    }
+    // 바레 이름: 기준 디렉터리의 name.bang → 기준에서 위로 올라가며 bang_modules/ → BANG_PATH
+    let pkg = |dir: &Path| {
+        ["", "main", "lib"].map(|f| {
+            let file = if f.is_empty() { spec } else { f };
+            dir.join(format!("bang_modules/{spec}/{file}.bang"))
+        })
+    };
+    let mut candidates: Vec<PathBuf> = vec![base.join(format!("{spec}.bang"))];
+    candidates.extend(pkg(&base));
+    let abs_base = std::fs::canonicalize(if base.as_os_str().is_empty() { Path::new(".") } else { base.as_path() });
+    if let Ok(abs) = abs_base {
+        for anc in abs.ancestors().skip(1) {
+            candidates.extend(pkg(anc));
+        }
+    }
+    if let Ok(bp) = std::env::var("BANG_PATH") {
+        for dir in bp.split(':').filter(|d| !d.is_empty()) {
+            candidates.push(PathBuf::from(format!("{dir}/{spec}.bang")));
+            candidates.push(PathBuf::from(format!("{dir}/{spec}/{spec}.bang")));
+            candidates.push(PathBuf::from(format!("{dir}/{spec}/main.bang")));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+pub(crate) fn new_modules() -> Arc<Mutex<Modules>> {
+    Arc::new(Mutex::new(Modules::default()))
+}

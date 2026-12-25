@@ -77,19 +77,15 @@ struct FnSig {
 
 pub struct Checker {
     errors: Vec<TypeError>,
-    sigs: HashMap<String, FnSig>,    // 함수 이름 → 시그니처
+    sigs: HashMap<String, FnSig>,     // 함수 이름 → 시그니처
     scopes: Vec<HashMap<String, Ty>>, // 변수 → 타입
-    ret_stack: Vec<Ty>,              // 현재 함수의 선언된 반환 타입
+    ret_stack: Vec<Ty>,               // 현재 함수의 선언된 반환 타입
 }
 
 /// 프로그램을 정적 타입 검사한다.
 pub fn check(prog: &Program) -> Vec<TypeError> {
-    let mut c = Checker {
-        errors: Vec::new(),
-        sigs: HashMap::new(),
-        scopes: vec![HashMap::new()],
-        ret_stack: Vec::new(),
-    };
+    let mut c =
+        Checker { errors: Vec::new(), sigs: HashMap::new(), scopes: vec![HashMap::new()], ret_stack: Vec::new() };
     c.collect_signatures(&prog.stmts);
     c.check_stmts(&prog.stmts);
     c.errors
@@ -114,25 +110,37 @@ impl Checker {
     fn sig_of(nparams: usize, param_types: &[Option<TypeAnn>], ret: Option<TypeAnn>) -> FnSig {
         let mut params = vec![Ty::Unknown; nparams];
         for (i, pt) in param_types.iter().enumerate() {
-            if let Some(t) = pt { params[i] = Ty::from_ann(*t); }
+            if let Some(t) = pt {
+                params[i] = Ty::from_ann(*t);
+            }
         }
         FnSig { params, ret: ret.map(Ty::from_ann).unwrap_or(Ty::Unknown) }
     }
 
-    fn push_scope(&mut self) { self.scopes.push(HashMap::new()); }
-    fn pop_scope(&mut self) { self.scopes.pop(); }
+    fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+    fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
     fn define(&mut self, name: &str, ty: Ty) {
-        if let Some(s) = self.scopes.last_mut() { s.insert(name.to_string(), ty); }
+        if let Some(s) = self.scopes.last_mut() {
+            s.insert(name.to_string(), ty);
+        }
     }
     fn lookup(&self, name: &str) -> Ty {
         for s in self.scopes.iter().rev() {
-            if let Some(t) = s.get(name) { return *t; }
+            if let Some(t) = s.get(name) {
+                return *t;
+            }
         }
         Ty::Unknown
     }
 
     fn check_stmts(&mut self, stmts: &[Stmt]) {
-        for s in stmts { self.check_stmt(s); }
+        for s in stmts {
+            self.check_stmt(s);
+        }
     }
 
     fn check_stmt(&mut self, stmt: &Stmt) {
@@ -142,8 +150,10 @@ impl Checker {
                 if let Some(decl) = ty {
                     let dt = Ty::from_ann(*decl);
                     if dt.conflicts(vty) {
-                        self.err(format!("타입 불일치: '{name}'은 {} 인데 {} 값이 대입됨",
-                            dt.name(), vty.name()), stmt.span);
+                        self.err(
+                            format!("타입 불일치: '{name}'은 {} 인데 {} 값이 대입됨", dt.name(), vty.name()),
+                            stmt.span,
+                        );
                     }
                     self.define(name, dt);
                 } else {
@@ -156,25 +166,32 @@ impl Checker {
                     self.define(n, Ty::Unknown);
                 }
             }
-            StmtKind::Expr(e) => { self.infer(e); }
+            StmtKind::Expr(e) => {
+                self.infer(e);
+            }
             StmtKind::Return(opt) => {
                 let rt = self.ret_stack.last().copied().unwrap_or(Ty::Unknown);
                 let vty = opt.as_ref().map(|e| self.infer(e)).unwrap_or(Ty::Nil);
                 if rt.conflicts(vty) {
-                    self.err(format!("반환 타입 불일치: {} 기대, {} 반환",
-                        rt.name(), vty.name()), stmt.span);
+                    self.err(format!("반환 타입 불일치: {} 기대, {} 반환", rt.name(), vty.name()), stmt.span);
                 }
             }
             StmtKind::If { cond, then, else_ } => {
                 self.infer(cond);
-                self.push_scope(); self.check_stmts(&then.stmts); self.pop_scope();
+                self.push_scope();
+                self.check_stmts(&then.stmts);
+                self.pop_scope();
                 if let Some(b) = else_ {
-                    self.push_scope(); self.check_stmts(&b.stmts); self.pop_scope();
+                    self.push_scope();
+                    self.check_stmts(&b.stmts);
+                    self.pop_scope();
                 }
             }
             StmtKind::While { cond, body } => {
                 self.infer(cond);
-                self.push_scope(); self.check_stmts(&body.stmts); self.pop_scope();
+                self.push_scope();
+                self.check_stmts(&body.stmts);
+                self.pop_scope();
             }
             StmtKind::For { vars, iter, body } => {
                 self.infer(iter);
@@ -186,19 +203,27 @@ impl Checker {
                 self.pop_scope();
             }
             StmtKind::Block(b) => {
-                self.push_scope(); self.check_stmts(&b.stmts); self.pop_scope();
+                self.push_scope();
+                self.check_stmts(&b.stmts);
+                self.pop_scope();
             }
             StmtKind::Parallel(b) => {
-                self.push_scope(); self.check_stmts(&b.stmts); self.pop_scope();
+                self.push_scope();
+                self.check_stmts(&b.stmts);
+                self.pop_scope();
             }
             StmtKind::Try { body, catch_var, handler } => {
-                self.push_scope(); self.check_stmts(&body.stmts); self.pop_scope();
+                self.push_scope();
+                self.check_stmts(&body.stmts);
+                self.pop_scope();
                 self.push_scope();
                 self.define(catch_var, Ty::Unknown);
                 self.check_stmts(&handler.stmts);
                 self.pop_scope();
             }
-            StmtKind::Throw(e) => { self.infer(e); }
+            StmtKind::Throw(e) => {
+                self.infer(e);
+            }
             StmtKind::Break | StmtKind::Continue => {}
         }
     }
@@ -230,9 +255,16 @@ impl Checker {
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::Str(_) => Ty::Str,
             ExprKind::Nil => Ty::Nil,
-            ExprKind::List(items) => { for it in items { self.infer(it); } Ty::List }
+            ExprKind::List(items) => {
+                for it in items {
+                    self.infer(it);
+                }
+                Ty::List
+            }
             ExprKind::Map(entries) => {
-                for (_k, v) in entries { self.infer(v); } // 키는 Str/Ident 리터럴
+                for (_k, v) in entries {
+                    self.infer(v);
+                } // 키는 Str/Ident 리터럴
                 Ty::Map
             }
             ExprKind::Ident(name) => self.lookup(name),
@@ -240,7 +272,15 @@ impl Checker {
                 let t = self.infer(inner);
                 match op {
                     UnaryOp::Not => Ty::Bool,
-                    UnaryOp::Neg => if t == Ty::Float { Ty::Float } else if t == Ty::Int { Ty::Int } else { Ty::Unknown },
+                    UnaryOp::Neg => {
+                        if t == Ty::Float {
+                            Ty::Float
+                        } else if t == Ty::Int {
+                            Ty::Int
+                        } else {
+                            Ty::Unknown
+                        }
+                    }
                 }
             }
             ExprKind::Binary { op, left, right } => {
@@ -250,17 +290,29 @@ impl Checker {
                 match op {
                     Eq | Ne | Lt | Le | Gt | Ge | And | Or | In | NotIn => Ty::Bool,
                     Add => {
-                        if l == Ty::Str && r == Ty::Str { Ty::Str }
-                        else if l == Ty::Int && r == Ty::Int { Ty::Int }
-                        else if (l == Ty::Float || l == Ty::Int) && (r == Ty::Float || r == Ty::Int)
-                            && (l == Ty::Float || r == Ty::Float) { Ty::Float }
-                        else if l == Ty::List && r == Ty::List { Ty::List }
-                        else { Ty::Unknown }
+                        if l == Ty::Str && r == Ty::Str {
+                            Ty::Str
+                        } else if l == Ty::Int && r == Ty::Int {
+                            Ty::Int
+                        } else if (l == Ty::Float || l == Ty::Int)
+                            && (r == Ty::Float || r == Ty::Int)
+                            && (l == Ty::Float || r == Ty::Float)
+                        {
+                            Ty::Float
+                        } else if l == Ty::List && r == Ty::List {
+                            Ty::List
+                        } else {
+                            Ty::Unknown
+                        }
                     }
                     Sub | Mul | Div | Mod => {
-                        if l == Ty::Int && r == Ty::Int && *op != Div { Ty::Int }
-                        else if (l == Ty::Int || l == Ty::Float) && (r == Ty::Int || r == Ty::Float) { Ty::Float }
-                        else { Ty::Unknown }
+                        if l == Ty::Int && r == Ty::Int && *op != Div {
+                            Ty::Int
+                        } else if (l == Ty::Int || l == Ty::Float) && (r == Ty::Int || r == Ty::Float) {
+                            Ty::Float
+                        } else {
+                            Ty::Unknown
+                        }
                     }
                 }
             }
@@ -283,8 +335,12 @@ impl Checker {
             }
             ExprKind::IfExpr { cond, then, else_ } => {
                 self.infer(cond);
-                self.push_scope(); self.check_stmts(&then.stmts); self.pop_scope();
-                self.push_scope(); self.check_stmts(&else_.stmts); self.pop_scope();
+                self.push_scope();
+                self.check_stmts(&then.stmts);
+                self.pop_scope();
+                self.push_scope();
+                self.check_stmts(&else_.stmts);
+                self.pop_scope();
                 Ty::Unknown
             }
             ExprKind::Slice { target, start, end } => {
@@ -292,7 +348,11 @@ impl Checker {
                 for e in [start, end].into_iter().flatten() {
                     self.infer(e);
                 }
-                if matches!(t, Ty::List | Ty::Str | Ty::Bytes) { t } else { Ty::Unknown }
+                if matches!(t, Ty::List | Ty::Str | Ty::Bytes) {
+                    t
+                } else {
+                    Ty::Unknown
+                }
             }
             ExprKind::Call { callee, args } => {
                 // 인자 타입 추론(내부 검사)
@@ -303,8 +363,10 @@ impl Checker {
                         if arg_tys.len() <= sig.params.len() {
                             for (i, (pt, at)) in sig.params.iter().zip(&arg_tys).enumerate() {
                                 if pt.conflicts(*at) {
-                                    self.err(format!("'{name}' 인자 {}: {} 기대, {} 전달",
-                                        i + 1, pt.name(), at.name()), expr.span);
+                                    self.err(
+                                        format!("'{name}' 인자 {}: {} 기대, {} 전달", i + 1, pt.name(), at.name()),
+                                        expr.span,
+                                    );
                                 }
                             }
                         }
@@ -316,9 +378,14 @@ impl Checker {
                 Ty::Unknown
             }
             ExprKind::Index { target, index } => {
-                self.infer(target); self.infer(index); Ty::Unknown
+                self.infer(target);
+                self.infer(index);
+                Ty::Unknown
             }
-            ExprKind::Field { target, .. } => { self.infer(target); Ty::Unknown }
+            ExprKind::Field { target, .. } => {
+                self.infer(target);
+                Ty::Unknown
+            }
             ExprKind::Function { name, params, param_types, param_defaults, ret_type, body } => {
                 // 기본값 식의 타입이 표기와 확실히 충돌하면 보고
                 for (i, d) in param_defaults.iter().enumerate() {
@@ -327,8 +394,15 @@ impl Checker {
                         if let Some(Some(t)) = param_types.get(i) {
                             let pt = Ty::from_ann(*t);
                             if pt.conflicts(dt) {
-                                self.err(format!("기본값 타입 불일치: '{}'은 {} 인데 {} 기본값",
-                                    params[i], pt.name(), dt.name()), d.span);
+                                self.err(
+                                    format!(
+                                        "기본값 타입 불일치: '{}'은 {} 인데 {} 기본값",
+                                        params[i],
+                                        pt.name(),
+                                        dt.name()
+                                    ),
+                                    d.span,
+                                );
                             }
                         }
                     }
@@ -340,7 +414,10 @@ impl Checker {
                 self.check_function(params, param_types, *ret_type, body);
                 Ty::Fn
             }
-            ExprKind::Spawn(inner) => { self.infer(inner); Ty::Unknown }
+            ExprKind::Spawn(inner) => {
+                self.infer(inner);
+                Ty::Unknown
+            }
         }
     }
 }

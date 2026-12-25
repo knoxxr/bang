@@ -70,19 +70,19 @@ pub enum TokenKind {
     Throw,
 
     // === 연산자 ===
-    Plus,    // +
-    Minus,   // -
-    Star,    // *
-    Slash,   // /
-    Percent, // %
-    EqEq,    // ==
-    BangEq,  // !=
-    Lt,      // <
-    LtEq,    // <=
-    Gt,      // >
-    GtEq,    // >=
-    Eq,      // =
-    Arrow,   // ->
+    Plus,      // +
+    Minus,     // -
+    Star,      // *
+    Slash,     // /
+    Percent,   // %
+    EqEq,      // ==
+    BangEq,    // !=
+    Lt,        // <
+    LtEq,      // <=
+    Gt,        // >
+    GtEq,      // >=
+    Eq,        // =
+    Arrow,     // ->
     PlusEq,    // +=
     MinusEq,   // -=
     StarEq,    // *=

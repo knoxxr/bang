@@ -101,9 +101,27 @@ struct VarInfo {
 /// 결과를 버리면 아무 효과가 없는 빌트인 (값 의미론: 인자를 바꾸지 않고 새 값을 돌려준다).
 /// 문장으로 단독 호출되면 경고, 메서드 문법(`xs.push(v)`)이면 VM이 에러를 낸다.
 pub const PURE_BUILTINS: &[&str] = &[
-    "push", "pop", "sort", "sort_by", "reverse", "unique", "merge", "replace", "upper", "lower",
-    "trim", "trim_start", "trim_end", "slice", "map", "filter", "flat", "repeat", "union",
-    "intersect", "difference",
+    "push",
+    "pop",
+    "sort",
+    "sort_by",
+    "reverse",
+    "unique",
+    "merge",
+    "replace",
+    "upper",
+    "lower",
+    "trim",
+    "trim_start",
+    "trim_end",
+    "slice",
+    "map",
+    "filter",
+    "flat",
+    "repeat",
+    "union",
+    "intersect",
+    "difference",
 ];
 
 /// (최소, 최대) 인자 수.
@@ -188,16 +206,10 @@ impl Resolver {
     /// 스코프 종료. warn_unused=true 이면 `_` 로 시작하지 않는 미사용 변수 경고.
     fn pop_scope(&mut self, warn_unused: bool) {
         if let Some(frame) = self.scopes.pop() {
-            if warn_unused
-                && frame.kind != FrameKind::Global
-                && frame.kind != FrameKind::Builtin
-            {
+            if warn_unused && frame.kind != FrameKind::Global && frame.kind != FrameKind::Builtin {
                 for (name, info) in &frame.vars {
                     if !info.used && !name.starts_with('_') {
-                        self.warnings.push(ResolveWarning::new(
-                            format!("사용되지 않은 변수: '{name}'"),
-                            info.span,
-                        ));
+                        self.warnings.push(ResolveWarning::new(format!("사용되지 않은 변수: '{name}'"), info.span));
                     }
                 }
             }
@@ -208,20 +220,13 @@ impl Resolver {
     fn declare(&mut self, name: &str, span: Span) -> Option<usize> {
         let frame = self.scopes.last_mut().expect("스코프 스택이 비어있음");
         if frame.find(name).is_some() {
-            self.errors.push(ResolveError::new(
-                format!("'{name}' 이(가) 같은 스코프에서 이미 선언됨"),
-                span,
-            ));
+            self.errors.push(ResolveError::new(format!("'{name}' 이(가) 같은 스코프에서 이미 선언됨"), span));
             return None;
         }
         let slot = frame.vars.len();
-        frame.vars.push((name.to_string(), VarInfo {
-            slot,
-            state: VarState::Declared,
-            used: false,
-            span,
-            arity: None,
-        }));
+        frame
+            .vars
+            .push((name.to_string(), VarInfo { slot, state: VarState::Declared, used: false, span, arity: None }));
         Some(slot)
     }
 
@@ -302,13 +307,16 @@ impl Resolver {
         let frame = self.scopes.last_mut().unwrap();
         for b in crate::stdlib::BUILTINS {
             let slot = frame.vars.len();
-            frame.vars.push((b.name.to_string(), VarInfo {
-                slot,
-                state: VarState::Defined,
-                used: true,
-                span: Span::new(0, 0),
-                arity: b.arity.map(|n| (n, n)),
-            }));
+            frame.vars.push((
+                b.name.to_string(),
+                VarInfo {
+                    slot,
+                    state: VarState::Defined,
+                    used: true,
+                    span: Span::new(0, 0),
+                    arity: b.arity.map(|n| (n, n)),
+                },
+            ));
         }
     }
 
@@ -317,10 +325,7 @@ impl Resolver {
         let mut always_returns = false;
         for stmt in stmts {
             if always_returns {
-                self.warnings.push(ResolveWarning::new(
-                    "return 이후 도달 불가 코드",
-                    stmt.span,
-                ));
+                self.warnings.push(ResolveWarning::new("return 이후 도달 불가 코드", stmt.span));
             }
             let returns = self.resolve_stmt(stmt);
             if returns {
@@ -381,10 +386,7 @@ impl Resolver {
 
             StmtKind::Return(val) => {
                 if self.fn_depth == 0 {
-                    self.errors.push(ResolveError::new(
-                        "함수 외부에서 return 사용",
-                        stmt.span,
-                    ));
+                    self.errors.push(ResolveError::new("함수 외부에서 return 사용", stmt.span));
                 }
                 if let Some(v) = val {
                     self.resolve_expr(v);
@@ -415,13 +417,10 @@ impl Resolver {
                 for var in vars {
                     let slot = self.scopes.last().map(|f| f.vars.len()).unwrap_or(0);
                     if let Some(frame) = self.scopes.last_mut() {
-                        frame.vars.push((var.clone(), VarInfo {
-                            slot,
-                            state: VarState::Defined,
-                            used: false,
-                            span: stmt.span,
-                            arity: None,
-                        }));
+                        frame.vars.push((
+                            var.clone(),
+                            VarInfo { slot, state: VarState::Defined, used: false, span: stmt.span, arity: None },
+                        ));
                     }
                 }
                 self.resolve_stmts(&body.stmts);
@@ -446,14 +445,17 @@ impl Resolver {
                 // catch 변수는 handler와 같은 새 스코프에 선언
                 self.push_scope(FrameKind::Block);
                 let slot = self.scopes.last().map(|f| f.vars.len()).unwrap_or(0);
-                self.scopes.last_mut().unwrap().vars.push((catch_var.clone(), VarInfo {
-                    slot,
-                    state: VarState::Defined,
-                    // catch 변수는 미사용이어도 경고하지 않음 (관례)
-                    used: true,
-                    span: stmt.span,
-                    arity: None,
-                }));
+                self.scopes.last_mut().unwrap().vars.push((
+                    catch_var.clone(),
+                    VarInfo {
+                        slot,
+                        state: VarState::Defined,
+                        // catch 변수는 미사용이어도 경고하지 않음 (관례)
+                        used: true,
+                        span: stmt.span,
+                        arity: None,
+                    },
+                ));
                 self.resolve_stmts(&handler.stmts);
                 self.pop_scope(true);
                 false
@@ -474,11 +476,7 @@ impl Resolver {
     /// 식 해석. fn 리터럴이면 Some(arity), 그 외 None.
     fn resolve_expr_arity(&mut self, expr: &Expr) -> Option<Arity> {
         match &expr.kind {
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Str(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Nil => None,
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::Nil => None,
 
             ExprKind::Ident(name) => self.resolve_ident(name, expr.span),
 
@@ -522,10 +520,7 @@ impl Resolver {
                     | ExprKind::Nil
                     | ExprKind::List(_)
                     | ExprKind::Map(_) => {
-                        self.errors.push(ResolveError::new(
-                            "함수가 아닌 값을 호출했습니다",
-                            expr.span,
-                        ));
+                        self.errors.push(ResolveError::new("함수가 아닌 값을 호출했습니다", expr.span));
                     }
                     _ => {}
                 }
@@ -535,10 +530,7 @@ impl Resolver {
                     if args.len() < min || args.len() > max {
                         let need = if min == max { format!("{max}개") } else { format!("{min}~{max}개") };
                         self.errors.push(ResolveError::new(
-                            format!(
-                                "인자 수 불일치: 함수는 {need}를 필요로 하지만 {}개가 제공됨",
-                                args.len()
-                            ),
+                            format!("인자 수 불일치: 함수는 {need}를 필요로 하지만 {}개가 제공됨", args.len()),
                             expr.span,
                         ));
                     }
@@ -595,13 +587,10 @@ impl Resolver {
                 let param_span = body.span;
                 for param in params {
                     let slot = self.scopes.last().map(|f| f.vars.len()).unwrap_or(0);
-                    self.scopes.last_mut().unwrap().vars.push((param.clone(), VarInfo {
-                        slot,
-                        state: VarState::Defined,
-                        used: false,
-                        span: param_span,
-                        arity: None,
-                    }));
+                    self.scopes.last_mut().unwrap().vars.push((
+                        param.clone(),
+                        VarInfo { slot, state: VarState::Defined, used: false, span: param_span, arity: None },
+                    ));
                 }
 
                 // 기본값 식: 매개변수가 보이는 함수 스코프에서 해석 (호출 시 평가)
@@ -668,8 +657,10 @@ impl Resolver {
             return;
         }
         self.warnings.push(ResolveWarning::new(
-            format!("'{name}'의 결과가 버려짐 — {name}은(는) 새 값을 돌려줄 뿐 인자를 바꾸지 않습니다 \
-                     (예: xs = {name}(xs, ...) 또는 xs += [v])"),
+            format!(
+                "'{name}'의 결과가 버려짐 — {name}은(는) 새 값을 돌려줄 뿐 인자를 바꾸지 않습니다 \
+                     (예: xs = {name}(xs, ...) 또는 xs += [v])"
+            ),
             expr.span,
         ));
     }
@@ -678,10 +669,7 @@ impl Resolver {
     fn resolve_ident(&mut self, name: &str, span: Span) -> Option<Arity> {
         match self.lookup_raw(name) {
             None => {
-                self.errors.push(ResolveError::new(
-                    format!("정의되지 않은 변수: '{name}'"),
-                    span,
-                ));
+                self.errors.push(ResolveError::new(format!("정의되지 않은 변수: '{name}'"), span));
                 None
             }
             Some((depth, slot, frame_abs)) => {
@@ -690,10 +678,7 @@ impl Resolver {
 
                 // 자기 참조: 같은 스코프, Declared 상태 → 초기화 전 참조
                 if state == Some(VarState::Declared) && depth == 0 {
-                    self.errors.push(ResolveError::new(
-                        format!("'{name}' 은(는) 초기화 전에 참조됩니다"),
-                        span,
-                    ));
+                    self.errors.push(ResolveError::new(format!("'{name}' 은(는) 초기화 전에 참조됩니다"), span));
                     return None;
                 }
 
@@ -707,28 +692,21 @@ impl Resolver {
     /// 대입 대상(Ident / Index / Field) 해석. spawn 직계 시 외부 변수 대입 검사.
     fn resolve_assign_target(&mut self, target: &Expr) {
         match &target.kind {
-            ExprKind::Ident(name) => {
-                match self.lookup_raw(name) {
-                    None => {
+            ExprKind::Ident(name) => match self.lookup_raw(name) {
+                None => {
+                    self.errors.push(ResolveError::new(format!("정의되지 않은 변수: '{name}'"), target.span));
+                }
+                Some((depth, slot, frame_abs)) => {
+                    if self.in_spawn_direct && frame_abs < self.spawn_scope_depth {
                         self.errors.push(ResolveError::new(
-                            format!("정의되지 않은 변수: '{name}'"),
+                            format!("spawn 식 안에서 바깥 변수 '{name}'에 직접 대입할 수 없습니다"),
                             target.span,
                         ));
                     }
-                    Some((depth, slot, frame_abs)) => {
-                        if self.in_spawn_direct && frame_abs < self.spawn_scope_depth {
-                            self.errors.push(ResolveError::new(
-                                format!(
-                                    "spawn 식 안에서 바깥 변수 '{name}'에 직접 대입할 수 없습니다"
-                                ),
-                                target.span,
-                            ));
-                        }
-                        self.mark_used(name);
-                        self.table.ident_refs.insert(target.span, VarRef { depth, slot });
-                    }
+                    self.mark_used(name);
+                    self.table.ident_refs.insert(target.span, VarRef { depth, slot });
                 }
-            }
+            },
             ExprKind::Index { target: inner, index } => {
                 self.resolve_assign_target(inner);
                 self.resolve_expr(index);
@@ -737,10 +715,7 @@ impl Resolver {
                 self.resolve_assign_target(inner);
             }
             _ => {
-                self.errors.push(ResolveError::new(
-                    "대입 대상이 유효하지 않습니다",
-                    target.span,
-                ));
+                self.errors.push(ResolveError::new("대입 대상이 유효하지 않습니다", target.span));
             }
         }
     }
@@ -755,9 +730,5 @@ impl Resolver {
 pub fn resolve(prog: &Program) -> ResolveResult {
     let mut resolver = Resolver::new();
     resolver.resolve_program(prog);
-    ResolveResult {
-        table: resolver.table,
-        errors: resolver.errors,
-        warnings: resolver.warnings,
-    }
+    ResolveResult { table: resolver.table, errors: resolver.errors, warnings: resolver.warnings }
 }

@@ -67,14 +67,20 @@ src/
   ast/          AST 노드 (kind + span 분리: struct X { kind, span })
   parser/       재귀 하강 + Pratt
   resolver/     스코프/바인딩 정적 해석 (Phase 4)
-  compiler/     AST → 바이트코드 (Phase 5)
-  vm/           스택 VM (Phase 5). 메모리는 참조 카운팅(Arc) + 세대별 순환 수집(cycles.rs, Phase 60, SPEC 15장)
+  compiler      AST → 레지스터 바이트코드 (Phase 67에서 다시 씀). 명령 정의는 op.rs, AST 순회 도우미는 ast_walk.rs
+  vm            레지스터 VM (Phase 67): vm.rs(호출·되감기·작업·예외) + vm/exec.rs(실행 루프). 메모리는 참조 카운팅(Arc)
+                + 세대별 순환 수집(cycles.rs, Phase 60, SPEC 15장)
+  value         런타임 값 VmValue(16바이트)·클로저·전역. 깊은 중첩도 안전하게 해제(Nest)
+  ops           값 연산(산술·비교·인덱스·변환) — VM·빌트인 공용 순수 함수
+  isolate       작업 경계 격리(Isolator)   future 작업 결과   task 작업 상태(취소·대기)   module import 해석·작업별 사본
+  stack         네이티브 스택 여유 검사 (재귀로 값을 훑는 함수는 stack::deep/is_low 사용)
+  repl          대화형 셸
   cycles        순환 참조 수집기 — 후보 상태 벡터에서 trial deletion (src/cycles.rs)
   runtime/      RuntimeError + 채널(BangChannel, try_recv는 select용) + 채널 전송용 데이터 전용 Value
   stdlib/       빌트인 단일 등록 테이블(mod.rs BUILTINS: 이름·인자 수·구현) + 분야별 구현 파일
                 (core/concurrency/string/collections/math/json/time/fs/regex/net/sys/bytes/csv).
                 resolver(이름·인자 수)와 VM(디스패치)이 이 테이블 하나를 읽는다 (Phase 44).
-  scheduler/    M:N 스케줄러 (Phase 9) + 탄력 풀(Phase 28: idle 0이면 임시워커, cap 512)
+  scheduler     작업 스레드 풀 (Phase 9, 67). 기다리며 막히는 코드는 scheduler::blocking()으로 알린다 — 다른 워커가 대신 돈다
   codegen/      [실험적] AOT C 트랜스파일러(transpile) — 정수·문자열·함수 부분집합, 미지원은 에러
   typeck/       정적 타입 검사 (Phase 25, bang check 통합)
   regex/        자체 정규식 엔진 (Phase 21~22, 백트래킹 VM + 캡처)
@@ -95,9 +101,10 @@ wiki/           GitHub Wiki 사용자 매뉴얼 원본(한국어 14페이지). �
 
 빌트인 추가 절차 (번호 = src/stdlib/mod.rs BUILTINS에서의 위치, 바이트코드에 박히는 대외 계약)
   1. 분야 파일(src/stdlib/<분야>.rs)에 구현 함수 작성:
-     pub(crate) fn b_<이름>(vm: &mut Vm, args: Vec<VmValue>, span: Span, stop_depth: usize)
-       -> Result<VmValue, RuntimeError>
-     인자 검사는 req_args/str_arg/int_of/list_arg/bytes_arg/data_arg. 실패는 RuntimeError(catch 가능),
+     pub(crate) fn b_<이름>(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError>
+     사용자 콜백은 vm.call_value(&f, [인자], span)으로 부르고 이름을 mod.rs takes_callback에 넣는다.
+     오래 기다릴 수 있으면 may_block에도 넣는다(취소·대기 지점은 task::waiting_on/check_cancel).
+     인자 검사는 req_args/str_arg/int_of/list_arg/list_ref/bytes_arg/data_arg. 실패는 RuntimeError(catch 가능),
      unwrap/panic 금지. 쓰지 않는 매개변수는 _ 접두사.
   2. BUILTINS **끝에만** 한 행 추가: Builtin { name, arity(None=가변), func }, // 번호
      기존 행의 순서·이름·인자 수는 절대 바꾸지 않는다.
@@ -807,3 +814,17 @@ Value는 Clone + Send를 만족해야 한다(스레드 이동 가능). 데이터
              회귀: tests/eval_test.rs +3(정답 모드 32/32, 빈 답 0/32, 가짜 API 종단 — 429 재시도·Python 습관 오답의 수리 요청에
                힌트 전달·끝까지 틀리는 과제·요청 형식(헤더·모델·캐시·llms.txt)·토큰 집계). 실제 API 측정은 미실행(비용 — 사용자 승인 대기).
              문서: eval/README.md(실행·비용 추정·과제 추가), VISION 9장 선행 지표, CLAUDE.md 모듈 경계.
+✅ Phase 67 — 실행 엔진 재작성 (사용자 지시: "실 프로젝트 가능하게 최대한 개선, 기존 컨셉 바꿔도 됨") — v0.52.0  [동작 바뀜]
+             스택 VM → 레지스터 VM. 컴파일러(compiler.rs)·값(value.rs)·실행 루프(vm/exec.rs)·스케줄러·Future·표준 라이브러리
+               접착부를 다시 썼다. 의미는 기존 테스트 474개로 확인(의도한 변경 3건만 기대값 수정).
+             성능(4 vCPU, CPython 3.13): fib 0.50→0.063s(CPython 0.080), 산술 반복 1.30→0.163(0.264), sieve 0.99→0.09(0.10),
+               문자열+맵 0.23→0.108(0.069), 콜백 0.33→0.167(0.101), fib(32)×8 병렬 3.9→0.34s. bench/README 재작성, bench/micro 신설.
+             (고친 결함) 함수 본문이 크면(±32KB 이동) 조용히 오동작, 리스트 리터럴 65,536개 이상 깨짐, 형제 블록의 클로저가 슬롯 공유,
+               문자열 이어 붙이기 O(n²), 안쪽 블록 let이 전역을 덮어씀, NaN 비교, JSON 서로게이트 쌍, channel(n)의 n 무시,
+               select 폴링(1ms), 깊게 중첩된 값 해제·끝없는 재귀·콜백 재귀 = 프로세스 abort → limit 에러 또는 정상 처리,
+               작업이 작업을 기다리며 풀을 다 채우면 교착 → 대기자가 직접 실행, 작업 사이 모듈 상태 공유 → 작업별 사본,
+               동시 import의 거짓 "순환 import", 서버 accept 반복에서 끝난 작업이 쌓이는 메모리 증가, serve_event 본문·큰 응답.
+             (동작 변경) 반복문·블록의 변수는 실행할 때마다 새 변수(헌법 1조 문구 개정), channel(n) 배압, 잡히지 않은 에러에 호출 경로,
+               타입 에러에 이름, 에러 종류 limit 추가, REPL이 식의 값을 보여 주고 `_`에 담음(여러 줄 입력 결함도 수정).
+             회귀: tests/engine_test.rs +18, repl 단위 +2, scheduler 단위 +3. (tests: 502 green 양쪽 feature, clippy 0, 위키 77블록)
+             rustfmt.toml(폭 120) 추가, 저장소 전체 cargo fmt 적용 — CI가 cargo fmt --check로 유지한다.

@@ -74,13 +74,7 @@ impl Lexer {
     pub fn new(source: &str) -> Self {
         // UTF-8 BOM(U+FEFF)은 무시한다 — Windows 편집기/PowerShell 5.1이 파일 앞에 붙인다.
         let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
-        Self {
-            source: source.chars().collect(),
-            pos: 0,
-            line: 1,
-            col: 1,
-            brackets: Vec::new(),
-        }
+        Self { source: source.chars().collect(), pos: 0, line: 1, col: 1, brackets: Vec::new() }
     }
 
     /// 현재 위치에서 줄바꿈이 문장 종결자로 유효한가
@@ -167,12 +161,18 @@ impl Lexer {
                 Ok(tok) => {
                     // 괄호 스택 추적 ('(' '[' '{' 모두). 닫을 때 짝이 맞을 때만 pop.
                     match tok.kind {
-                        TokenKind::LParen   => self.brackets.push('('),
+                        TokenKind::LParen => self.brackets.push('('),
                         TokenKind::LBracket => self.brackets.push('['),
-                        TokenKind::LBrace   => self.brackets.push('{'),
-                        TokenKind::RParen   if self.brackets.last() == Some(&'(') => { self.brackets.pop(); }
-                        TokenKind::RBracket if self.brackets.last() == Some(&'[') => { self.brackets.pop(); }
-                        TokenKind::RBrace   if self.brackets.last() == Some(&'{') => { self.brackets.pop(); }
+                        TokenKind::LBrace => self.brackets.push('{'),
+                        TokenKind::RParen if self.brackets.last() == Some(&'(') => {
+                            self.brackets.pop();
+                        }
+                        TokenKind::RBracket if self.brackets.last() == Some(&'[') => {
+                            self.brackets.pop();
+                        }
+                        TokenKind::RBrace if self.brackets.last() == Some(&'{') => {
+                            self.brackets.pop();
+                        }
                         _ => {}
                     }
                     last_kind = Some(tok.kind.clone());
@@ -208,11 +208,19 @@ impl Lexer {
     }
 
     fn peek(&self) -> char {
-        if self.is_at_end() { '\0' } else { self.source[self.pos] }
+        if self.is_at_end() {
+            '\0'
+        } else {
+            self.source[self.pos]
+        }
     }
 
     fn peek_next(&self) -> char {
-        if self.pos + 1 >= self.source.len() { '\0' } else { self.source[self.pos + 1] }
+        if self.pos + 1 >= self.source.len() {
+            '\0'
+        } else {
+            self.source[self.pos + 1]
+        }
     }
 
     fn advance(&mut self) -> char {
@@ -311,7 +319,11 @@ impl Lexer {
         if self.peek() == '0' && matches!(self.peek_next(), 'x' | 'X' | 'b' | 'B' | 'o' | 'O') {
             self.advance();
             let p = self.advance().to_ascii_lowercase();
-            let radix = match p { 'x' => 16, 'b' => 2, _ => 8 };
+            let radix = match p {
+                'x' => 16,
+                'b' => 2,
+                _ => 8,
+            };
             let digits = self.scan_digits(|c| c.is_digit(radix));
             let text = format!("0{p}{digits}");
             if digits.is_empty() || self.peek().is_alphanumeric() {
@@ -429,11 +441,7 @@ impl Lexer {
                         '\\' => value.push('\\'),
                         '"' => value.push('"'),
                         _ => {
-                            return Err(self.error(
-                                LexErrorKind::InvalidEscape(esc),
-                                esc_span.line,
-                                esc_span.col,
-                            ));
+                            return Err(self.error(LexErrorKind::InvalidEscape(esc), esc_span.line, esc_span.col));
                         }
                     }
                 }
@@ -496,7 +504,10 @@ impl Lexer {
                                 src.push('"');
                                 loop {
                                     if self.is_at_end() || self.peek() == '\n' {
-                                        return Err(bad(self, "'{' 가 닫히지 않음 (또는 식 안의 문자열이 닫히지 않음)"));
+                                        return Err(bad(
+                                            self,
+                                            "'{' 가 닫히지 않음 (또는 식 안의 문자열이 닫히지 않음)",
+                                        ));
                                     }
                                     let d = self.advance();
                                     src.push(d);
@@ -590,7 +601,10 @@ impl Lexer {
         let ch = self.advance();
 
         let kind = match ch {
-            '+' if self.peek() == '=' => { self.advance(); TokenKind::PlusEq }
+            '+' if self.peek() == '=' => {
+                self.advance();
+                TokenKind::PlusEq
+            }
             '+' => TokenKind::Plus,
             '-' => {
                 if self.peek() == '>' {
@@ -603,11 +617,20 @@ impl Lexer {
                     TokenKind::Minus
                 }
             }
-            '*' if self.peek() == '=' => { self.advance(); TokenKind::StarEq }
+            '*' if self.peek() == '=' => {
+                self.advance();
+                TokenKind::StarEq
+            }
             '*' => TokenKind::Star,
-            '/' if self.peek() == '=' => { self.advance(); TokenKind::SlashEq }
+            '/' if self.peek() == '=' => {
+                self.advance();
+                TokenKind::SlashEq
+            }
             '/' => TokenKind::Slash,
-            '%' if self.peek() == '=' => { self.advance(); TokenKind::PercentEq }
+            '%' if self.peek() == '=' => {
+                self.advance();
+                TokenKind::PercentEq
+            }
             '%' => TokenKind::Percent,
             '=' => {
                 if self.peek() == '=' {
@@ -670,7 +693,8 @@ mod tests {
     /// 토큰 종류만 추출 (Eof + Newline 제외) — 기존 테스트 호환용
     fn kinds_no_eof(source: &str) -> Vec<TokenKind> {
         let mut lexer = Lexer::new(source);
-        lexer.tokenize()
+        lexer
+            .tokenize()
             .expect("렉싱 실패")
             .into_iter()
             .filter(|t| !matches!(t.kind, TokenKind::Eof | TokenKind::Newline))
@@ -681,22 +705,13 @@ mod tests {
     /// 토큰 종류만 추출 (Eof 제외, Newline 포함) — Newline 방출 테스트용
     fn kinds_with_newlines(source: &str) -> Vec<TokenKind> {
         let mut lexer = Lexer::new(source);
-        lexer.tokenize()
-            .expect("렉싱 실패")
-            .into_iter()
-            .filter(|t| t.kind != TokenKind::Eof)
-            .map(|t| t.kind)
-            .collect()
+        lexer.tokenize().expect("렉싱 실패").into_iter().filter(|t| t.kind != TokenKind::Eof).map(|t| t.kind).collect()
     }
 
     /// 토큰 종류 추출 (Eof 포함)
     fn kinds(source: &str) -> Vec<TokenKind> {
         let mut lexer = Lexer::new(source);
-        lexer.tokenize()
-            .expect("렉싱 실패")
-            .into_iter()
-            .map(|t| t.kind)
-            .collect()
+        lexer.tokenize().expect("렉싱 실패").into_iter().map(|t| t.kind).collect()
     }
 
     // 회귀: `(` 안의 `{ }` 블록에서는 줄바꿈이 유효해야 한다(브래킷 스택).
@@ -704,9 +719,8 @@ mod tests {
     #[test]
     fn test_newline_active_inside_braces_within_parens() {
         let ks = kinds_with_newlines("foo({\na\nb\n})");
-        let has_nl = ks.windows(2).any(|w|
-            matches!(&w[0], TokenKind::Ident(x) if x == "a")
-                && w[1] == TokenKind::Newline);
+        let has_nl =
+            ks.windows(2).any(|w| matches!(&w[0], TokenKind::Ident(x) if x == "a") && w[1] == TokenKind::Newline);
         assert!(has_nl, "블록 안 'a' 뒤에 Newline 이 있어야 함: {ks:?}");
     }
 
@@ -715,9 +729,8 @@ mod tests {
     #[test]
     fn test_newline_suppressed_inside_parens_only() {
         let ks = kinds_with_newlines("foo(a\nb)");
-        let a_then_nl = ks.windows(2).any(|w|
-            matches!(&w[0], TokenKind::Ident(x) if x == "a")
-                && w[1] == TokenKind::Newline);
+        let a_then_nl =
+            ks.windows(2).any(|w| matches!(&w[0], TokenKind::Ident(x) if x == "a") && w[1] == TokenKind::Newline);
         assert!(!a_then_nl, "괄호 안(블록 없음) a~b 줄바꿈은 억제돼야 함: {ks:?}");
     }
 
@@ -743,26 +756,17 @@ mod tests {
 
     #[test]
     fn test_float_vs_dot_method() {
-        assert_eq!(
-            kinds_no_eof("42.foo"),
-            vec![TokenKind::Int(42), TokenKind::Dot, TokenKind::Ident("foo".into())]
-        );
+        assert_eq!(kinds_no_eof("42.foo"), vec![TokenKind::Int(42), TokenKind::Dot, TokenKind::Ident("foo".into())]);
     }
 
     #[test]
     fn test_string_literal() {
-        assert_eq!(
-            kinds_no_eof(r#""hello world""#),
-            vec![TokenKind::Str("hello world".into())]
-        );
+        assert_eq!(kinds_no_eof(r#""hello world""#), vec![TokenKind::Str("hello world".into())]);
     }
 
     #[test]
     fn test_string_escapes() {
-        assert_eq!(
-            kinds_no_eof(r#""a\nb\tc\\d\"e""#),
-            vec![TokenKind::Str("a\nb\tc\\d\"e".into())]
-        );
+        assert_eq!(kinds_no_eof(r#""a\nb\tc\\d\"e""#), vec![TokenKind::Str("a\nb\tc\\d\"e".into())]);
     }
 
     #[test]
@@ -772,10 +776,7 @@ mod tests {
 
     #[test]
     fn test_boolean_nil() {
-        assert_eq!(
-            kinds_no_eof("true false nil"),
-            vec![TokenKind::True, TokenKind::False, TokenKind::Nil]
-        );
+        assert_eq!(kinds_no_eof("true false nil"), vec![TokenKind::True, TokenKind::False, TokenKind::Nil]);
     }
 
     // =================================================================
@@ -805,18 +806,21 @@ mod tests {
         assert_eq!(
             kinds_no_eof("let fn if else while for in return"),
             vec![
-                TokenKind::Let, TokenKind::Fn, TokenKind::If, TokenKind::Else,
-                TokenKind::While, TokenKind::For, TokenKind::In, TokenKind::Return,
+                TokenKind::Let,
+                TokenKind::Fn,
+                TokenKind::If,
+                TokenKind::Else,
+                TokenKind::While,
+                TokenKind::For,
+                TokenKind::In,
+                TokenKind::Return,
             ]
         );
     }
 
     #[test]
     fn test_spawn_parallel_are_keywords() {
-        assert_eq!(
-            kinds_no_eof("spawn parallel"),
-            vec![TokenKind::Spawn, TokenKind::Parallel]
-        );
+        assert_eq!(kinds_no_eof("spawn parallel"), vec![TokenKind::Spawn, TokenKind::Parallel]);
     }
 
     #[test]
@@ -841,10 +845,7 @@ mod tests {
 
     #[test]
     fn test_eq_vs_eqeq() {
-        assert_eq!(
-            kinds_no_eof("= == ="),
-            vec![TokenKind::Eq, TokenKind::EqEq, TokenKind::Eq]
-        );
+        assert_eq!(kinds_no_eof("= == ="), vec![TokenKind::Eq, TokenKind::EqEq, TokenKind::Eq]);
     }
 
     #[test]
@@ -854,29 +855,19 @@ mod tests {
 
     #[test]
     fn test_lt_vs_lteq() {
-        assert_eq!(
-            kinds_no_eof("< <= <"),
-            vec![TokenKind::Lt, TokenKind::LtEq, TokenKind::Lt]
-        );
+        assert_eq!(kinds_no_eof("< <= <"), vec![TokenKind::Lt, TokenKind::LtEq, TokenKind::Lt]);
     }
 
     #[test]
     fn test_gt_vs_gteq() {
-        assert_eq!(
-            kinds_no_eof("> >= >"),
-            vec![TokenKind::Gt, TokenKind::GtEq, TokenKind::Gt]
-        );
+        assert_eq!(kinds_no_eof("> >= >"), vec![TokenKind::Gt, TokenKind::GtEq, TokenKind::Gt]);
     }
 
     #[test]
     fn test_comparison_all() {
         assert_eq!(
             kinds_no_eof("== != < <= > >="),
-            vec![
-                TokenKind::EqEq, TokenKind::BangEq,
-                TokenKind::Lt, TokenKind::LtEq,
-                TokenKind::Gt, TokenKind::GtEq,
-            ]
+            vec![TokenKind::EqEq, TokenKind::BangEq, TokenKind::Lt, TokenKind::LtEq, TokenKind::Gt, TokenKind::GtEq,]
         );
     }
 
@@ -897,10 +888,15 @@ mod tests {
         assert_eq!(
             kinds_no_eof("( ) { } [ ] , . :"),
             vec![
-                TokenKind::LParen, TokenKind::RParen,
-                TokenKind::LBrace, TokenKind::RBrace,
-                TokenKind::LBracket, TokenKind::RBracket,
-                TokenKind::Comma, TokenKind::Dot, TokenKind::Colon,
+                TokenKind::LParen,
+                TokenKind::RParen,
+                TokenKind::LBrace,
+                TokenKind::RBrace,
+                TokenKind::LBracket,
+                TokenKind::RBracket,
+                TokenKind::Comma,
+                TokenKind::Dot,
+                TokenKind::Colon,
             ]
         );
     }
@@ -915,38 +911,24 @@ mod tests {
         // y 뒤 EOF 에서도 Newline 방출 (terminable).
         assert_eq!(
             kinds_with_newlines("x // 이것은 주석\ny"),
-            vec![
-                TokenKind::Ident("x".into()),
-                TokenKind::Newline,
-                TokenKind::Ident("y".into()),
-                TokenKind::Newline,
-            ]
+            vec![TokenKind::Ident("x".into()), TokenKind::Newline, TokenKind::Ident("y".into()), TokenKind::Newline,]
         );
     }
 
     #[test]
     fn test_comment_at_start() {
         // 주석만 있는 첫 줄: 종결 가능 토큰 없으므로 Newline 방출 안 됨
-        assert_eq!(
-            kinds_no_eof("// 전체 주석 줄\n42"),
-            vec![TokenKind::Int(42)]
-        );
+        assert_eq!(kinds_no_eof("// 전체 주석 줄\n42"), vec![TokenKind::Int(42)]);
     }
 
     #[test]
     fn test_multiple_comments() {
-        assert_eq!(
-            kinds_no_eof("// a\n// b\n// c\nx"),
-            vec![TokenKind::Ident("x".into())]
-        );
+        assert_eq!(kinds_no_eof("// a\n// b\n// c\nx"), vec![TokenKind::Ident("x".into())]);
     }
 
     #[test]
     fn test_slash_is_not_comment() {
-        assert_eq!(
-            kinds_no_eof("10 / 2"),
-            vec![TokenKind::Int(10), TokenKind::Slash, TokenKind::Int(2)]
-        );
+        assert_eq!(kinds_no_eof("10 / 2"), vec![TokenKind::Int(10), TokenKind::Slash, TokenKind::Int(2)]);
     }
 
     // ---- Phase 46 ----
@@ -955,7 +937,10 @@ mod tests {
     fn test_number_literal_forms() {
         assert_eq!(kinds_no_eof("1_000"), vec![TokenKind::Int(1000)]);
         assert_eq!(kinds_no_eof("0xff 0b101 0o17"), vec![TokenKind::Int(255), TokenKind::Int(5), TokenKind::Int(15)]);
-        assert_eq!(kinds_no_eof("1e3 2.5e-3 1E+2"), vec![TokenKind::Float(1000.0), TokenKind::Float(0.0025), TokenKind::Float(100.0)]);
+        assert_eq!(
+            kinds_no_eof("1e3 2.5e-3 1E+2"),
+            vec![TokenKind::Float(1000.0), TokenKind::Float(0.0025), TokenKind::Float(100.0)]
+        );
         // 숫자 뒤 '.'+식별자는 기존처럼 분리 (예: 필드 접근 아님 — 숫자 + Dot)
         assert_eq!(kinds_no_eof("1.x"), vec![TokenKind::Int(1), TokenKind::Dot, TokenKind::Ident("x".into())]);
         for bad in ["1_", "0x", "12abc", "0xfg"] {
@@ -967,10 +952,20 @@ mod tests {
     fn test_compound_assign_tokens() {
         assert_eq!(
             kinds_no_eof("a += 1 -= *= /= %="),
-            vec![TokenKind::Ident("a".into()), TokenKind::PlusEq, TokenKind::Int(1), TokenKind::MinusEq,
-                 TokenKind::StarEq, TokenKind::SlashEq, TokenKind::PercentEq]
+            vec![
+                TokenKind::Ident("a".into()),
+                TokenKind::PlusEq,
+                TokenKind::Int(1),
+                TokenKind::MinusEq,
+                TokenKind::StarEq,
+                TokenKind::SlashEq,
+                TokenKind::PercentEq
+            ]
         );
-        assert_eq!(kinds_no_eof("a->b"), vec![TokenKind::Ident("a".into()), TokenKind::Arrow, TokenKind::Ident("b".into())]);
+        assert_eq!(
+            kinds_no_eof("a->b"),
+            vec![TokenKind::Ident("a".into()), TokenKind::Arrow, TokenKind::Ident("b".into())]
+        );
     }
 
     #[test]
@@ -978,7 +973,10 @@ mod tests {
         assert_eq!(kinds_no_eof("1 /* x */ + 2"), vec![TokenKind::Int(1), TokenKind::Plus, TokenKind::Int(2)]);
         // 여러 줄 블록 주석은 줄바꿈 하나로 취급
         let ks = kinds_with_newlines("a /* x\n y */ b");
-        assert_eq!(ks, vec![TokenKind::Ident("a".into()), TokenKind::Newline, TokenKind::Ident("b".into()), TokenKind::Newline]);
+        assert_eq!(
+            ks,
+            vec![TokenKind::Ident("a".into()), TokenKind::Newline, TokenKind::Ident("b".into()), TokenKind::Newline]
+        );
         assert!(Lexer::new("/* open").tokenize().is_err());
     }
 
@@ -1032,10 +1030,7 @@ mod tests {
     #[test]
     fn test_shebang_skipped() {
         // 첫 줄 `#!`는 무시되고, 이후 코드만 토큰화된다.
-        assert_eq!(
-            kinds_no_eof("#!/usr/bin/env bang\n42"),
-            vec![TokenKind::Int(42)]
-        );
+        assert_eq!(kinds_no_eof("#!/usr/bin/env bang\n42"), vec![TokenKind::Int(42)]);
     }
 
     #[test]
@@ -1043,10 +1038,7 @@ mod tests {
         // shebang 줄을 무시하되 줄 번호는 보존되어야 한다 (코드는 2번 줄).
         let mut lexer = Lexer::new("#!/usr/bin/env bang\nx");
         let tokens = lexer.tokenize().expect("tokenize 실패");
-        let ident = tokens
-            .iter()
-            .find(|t| matches!(t.kind, TokenKind::Ident(_)))
-            .expect("식별자 없음");
+        let ident = tokens.iter().find(|t| matches!(t.kind, TokenKind::Ident(_))).expect("식별자 없음");
         assert_eq!(ident.span.line, 2);
     }
 
@@ -1076,8 +1068,14 @@ mod tests {
         assert_eq!(
             kinds_no_eof("let x = 1\nlet y = 2"),
             vec![
-                TokenKind::Let, TokenKind::Ident("x".into()), TokenKind::Eq, TokenKind::Int(1),
-                TokenKind::Let, TokenKind::Ident("y".into()), TokenKind::Eq, TokenKind::Int(2),
+                TokenKind::Let,
+                TokenKind::Ident("x".into()),
+                TokenKind::Eq,
+                TokenKind::Int(1),
+                TokenKind::Let,
+                TokenKind::Ident("y".into()),
+                TokenKind::Eq,
+                TokenKind::Int(2),
             ]
         );
     }
@@ -1092,11 +1090,16 @@ mod tests {
         assert_eq!(
             kinds_with_newlines("42\nx\n)\n]\n}"),
             vec![
-                TokenKind::Int(42), TokenKind::Newline,
-                TokenKind::Ident("x".into()), TokenKind::Newline,
-                TokenKind::RParen, TokenKind::Newline,
-                TokenKind::RBracket, TokenKind::Newline,
-                TokenKind::RBrace, TokenKind::Newline,
+                TokenKind::Int(42),
+                TokenKind::Newline,
+                TokenKind::Ident("x".into()),
+                TokenKind::Newline,
+                TokenKind::RParen,
+                TokenKind::Newline,
+                TokenKind::RBracket,
+                TokenKind::Newline,
+                TokenKind::RBrace,
+                TokenKind::Newline,
             ]
         );
     }
@@ -1107,12 +1110,7 @@ mod tests {
         // "1 +\n2" == "1 + 2" — 동일한 토큰 스트림
         assert_eq!(
             kinds_with_newlines("1 +\n2"),
-            vec![
-                TokenKind::Int(1),
-                TokenKind::Plus,
-                TokenKind::Int(2),
-                TokenKind::Newline,
-            ]
+            vec![TokenKind::Int(1), TokenKind::Plus, TokenKind::Int(2), TokenKind::Newline,]
         );
     }
 
@@ -1121,12 +1119,7 @@ mod tests {
         // 콤마 뒤 \n → 중간 Newline 방출 안 됨 (EOF 후행 Newline은 방출)
         assert_eq!(
             kinds_with_newlines("a,\nb"),
-            vec![
-                TokenKind::Ident("a".into()),
-                TokenKind::Comma,
-                TokenKind::Ident("b".into()),
-                TokenKind::Newline,
-            ]
+            vec![TokenKind::Ident("a".into()), TokenKind::Comma, TokenKind::Ident("b".into()), TokenKind::Newline,]
         );
     }
 
@@ -1154,7 +1147,8 @@ mod tests {
             kinds_with_newlines("[1,\n2\n]"),
             vec![
                 TokenKind::LBracket,
-                TokenKind::Int(1), TokenKind::Comma,
+                TokenKind::Int(1),
+                TokenKind::Comma,
                 TokenKind::Int(2),
                 TokenKind::RBracket,
                 TokenKind::Newline,
@@ -1183,12 +1177,7 @@ mod tests {
         // 연속 줄바꿈 → 하나의 Newline. y 뒤 EOF 에서도 Newline.
         assert_eq!(
             kinds_with_newlines("x\n\n\ny"),
-            vec![
-                TokenKind::Ident("x".into()),
-                TokenKind::Newline,
-                TokenKind::Ident("y".into()),
-                TokenKind::Newline,
-            ]
+            vec![TokenKind::Ident("x".into()), TokenKind::Newline, TokenKind::Ident("y".into()), TokenKind::Newline,]
         );
     }
 
@@ -1198,9 +1187,12 @@ mod tests {
         assert_eq!(
             kinds_with_newlines("return\nbreak\ncontinue"),
             vec![
-                TokenKind::Return, TokenKind::Newline,
-                TokenKind::Break, TokenKind::Newline,
-                TokenKind::Continue, TokenKind::Newline,
+                TokenKind::Return,
+                TokenKind::Newline,
+                TokenKind::Break,
+                TokenKind::Newline,
+                TokenKind::Continue,
+                TokenKind::Newline,
             ]
         );
     }
@@ -1281,12 +1273,18 @@ mod tests {
         assert_eq!(
             kinds_no_eof("fn add(a, b) { return a + b }"),
             vec![
-                TokenKind::Fn, TokenKind::Ident("add".into()),
-                TokenKind::LParen, TokenKind::Ident("a".into()), TokenKind::Comma,
-                TokenKind::Ident("b".into()), TokenKind::RParen,
+                TokenKind::Fn,
+                TokenKind::Ident("add".into()),
+                TokenKind::LParen,
+                TokenKind::Ident("a".into()),
+                TokenKind::Comma,
+                TokenKind::Ident("b".into()),
+                TokenKind::RParen,
                 TokenKind::LBrace,
-                TokenKind::Return, TokenKind::Ident("a".into()),
-                TokenKind::Plus, TokenKind::Ident("b".into()),
+                TokenKind::Return,
+                TokenKind::Ident("a".into()),
+                TokenKind::Plus,
+                TokenKind::Ident("b".into()),
                 TokenKind::RBrace,
             ]
         );
@@ -1297,10 +1295,17 @@ mod tests {
         assert_eq!(
             kinds_no_eof("if x > 0 { y } else { z }"),
             vec![
-                TokenKind::If, TokenKind::Ident("x".into()), TokenKind::Gt, TokenKind::Int(0),
-                TokenKind::LBrace, TokenKind::Ident("y".into()), TokenKind::RBrace,
+                TokenKind::If,
+                TokenKind::Ident("x".into()),
+                TokenKind::Gt,
+                TokenKind::Int(0),
+                TokenKind::LBrace,
+                TokenKind::Ident("y".into()),
+                TokenKind::RBrace,
                 TokenKind::Else,
-                TokenKind::LBrace, TokenKind::Ident("z".into()), TokenKind::RBrace,
+                TokenKind::LBrace,
+                TokenKind::Ident("z".into()),
+                TokenKind::RBrace,
             ]
         );
     }
@@ -1310,9 +1315,14 @@ mod tests {
         assert_eq!(
             kinds_no_eof("let result = spawn fetch(url)"),
             vec![
-                TokenKind::Let, TokenKind::Ident("result".into()), TokenKind::Eq,
-                TokenKind::Spawn, TokenKind::Ident("fetch".into()),
-                TokenKind::LParen, TokenKind::Ident("url".into()), TokenKind::RParen,
+                TokenKind::Let,
+                TokenKind::Ident("result".into()),
+                TokenKind::Eq,
+                TokenKind::Spawn,
+                TokenKind::Ident("fetch".into()),
+                TokenKind::LParen,
+                TokenKind::Ident("url".into()),
+                TokenKind::RParen,
             ]
         );
     }
@@ -1322,9 +1332,12 @@ mod tests {
         assert_eq!(
             kinds_no_eof("parallel { spawn work() }"),
             vec![
-                TokenKind::Parallel, TokenKind::LBrace,
-                TokenKind::Spawn, TokenKind::Ident("work".into()),
-                TokenKind::LParen, TokenKind::RParen,
+                TokenKind::Parallel,
+                TokenKind::LBrace,
+                TokenKind::Spawn,
+                TokenKind::Ident("work".into()),
+                TokenKind::LParen,
+                TokenKind::RParen,
                 TokenKind::RBrace,
             ]
         );
@@ -1336,18 +1349,12 @@ mod tests {
 
     #[test]
     fn test_logical_keywords() {
-        assert_eq!(
-            kinds_no_eof("and or not"),
-            vec![TokenKind::And, TokenKind::Or, TokenKind::Not]
-        );
+        assert_eq!(kinds_no_eof("and or not"), vec![TokenKind::And, TokenKind::Or, TokenKind::Not]);
     }
 
     #[test]
     fn test_break_continue_keywords() {
-        assert_eq!(
-            kinds_no_eof("break continue"),
-            vec![TokenKind::Break, TokenKind::Continue]
-        );
+        assert_eq!(kinds_no_eof("break continue"), vec![TokenKind::Break, TokenKind::Continue]);
     }
 
     #[test]
@@ -1355,9 +1362,12 @@ mod tests {
         assert_eq!(
             kinds_no_eof("not x and y or z"),
             vec![
-                TokenKind::Not, TokenKind::Ident("x".into()),
-                TokenKind::And, TokenKind::Ident("y".into()),
-                TokenKind::Or, TokenKind::Ident("z".into()),
+                TokenKind::Not,
+                TokenKind::Ident("x".into()),
+                TokenKind::And,
+                TokenKind::Ident("y".into()),
+                TokenKind::Or,
+                TokenKind::Ident("z".into()),
             ]
         );
     }

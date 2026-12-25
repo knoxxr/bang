@@ -1,10 +1,12 @@
-// Bang — 런타임 공용 타입: RuntimeError, 채널 전송용 Value(데이터 전용), BangChannel
+// Bang — 런타임 공용 타입: RuntimeError, BangChannel
 
+use std::collections::VecDeque;
 use std::fmt;
-use std::sync::{Arc, Mutex};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use crate::lexer::token::Span;
+use crate::task::{self, Poke, Signal};
+use crate::value::VmValue;
 
 // ============================================================================
 // RuntimeError
@@ -20,7 +22,19 @@ pub struct RuntimeError {
     pub file: Option<std::sync::Arc<str>>,
     /// 잡히지 않은 사용자 `throw`의 원래 값 (Phase 62). 작업(spawn·parallel_map)이나 내장 함수의 콜백 경계를
     /// 건너 바깥 `catch`에 도달하면 에러 맵 대신 이 값이 그대로 바인딩된다 ("throw한 값은 그대로", SPEC 8.1).
-    pub thrown: Option<Box<crate::vm::VmValue>>,
+    pub thrown: Option<Box<VmValue>>,
+    /// 호출 경로 (안쪽부터) — 잡히지 않은 에러를 보여 줄 때 쓴다 (Phase 67).
+    pub trace: Vec<TraceFrame>,
+    /// 취소처럼 `catch`가 삼킬 수 없는 에러 (Phase 69). 되감기는 끝까지 간다.
+    pub fatal: bool,
+}
+
+/// 호출 경로 한 칸: 어떤 함수의 어디를 실행하던 중이었는가.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceFrame {
+    pub func: Option<String>,
+    pub file: Option<Arc<str>>,
+    pub span: Span,
 }
 
 /// `catch e`의 `e.kind` 값 (SPEC 8.2). 대외 계약이므로 이름을 바꾸지 않는다.
@@ -47,21 +61,41 @@ pub mod kind {
     pub const IMPORT: &str = "import";
     /// 권한 모드에서 허가하지 않은 파일·네트워크·프로세스·환경 변수 접근 (Phase 64)
     pub const PERMISSION: &str = "permission";
+    /// 실행 한도 초과 — 재귀 깊이 등 (Phase 67)
+    pub const LIMIT: &str = "limit";
+    /// 정해진 시간 안에 끝나지 않음 (Phase 69)
+    pub const TIMEOUT: &str = "timeout";
+    /// 작업이 취소됨 (Phase 69)
+    pub const CANCELLED: &str = "cancelled";
     /// 그 밖의 런타임 에러
     pub const ERROR: &str = "error";
 
     /// 전체 목록 (다시 던진 에러 맵 복원용).
     pub const ALL: &[&str] = &[
-        ZERO_DIVISION, OVERFLOW, INDEX, KEY, TYPE, ARGUMENT, VALUE, IO, ASSERTION, IMPORT, PERMISSION, ERROR,
+        ZERO_DIVISION,
+        OVERFLOW,
+        INDEX,
+        KEY,
+        TYPE,
+        ARGUMENT,
+        VALUE,
+        IO,
+        ASSERTION,
+        IMPORT,
+        PERMISSION,
+        ERROR,
+        LIMIT,
+        TIMEOUT,
+        CANCELLED,
     ];
 }
 
 impl RuntimeError {
     pub fn new(msg: impl Into<String>, span: Span) -> Self {
-        Self { message: msg.into(), span, kind: kind::ERROR, file: None, thrown: None }
+        Self { message: msg.into(), span, kind: kind::ERROR, file: None, thrown: None, trace: Vec::new(), fatal: false }
     }
     pub fn no_span(msg: impl Into<String>) -> Self {
-        Self { message: msg.into(), span: Span::new(0, 0), kind: kind::ERROR, file: None, thrown: None }
+        Self::new(msg, Span::new(0, 0))
     }
     /// 종류 지정 (빌더).
     pub fn with_kind(mut self, k: &'static str) -> Self {
@@ -84,136 +118,144 @@ impl fmt::Display for RuntimeError {
 impl std::error::Error for RuntimeError {}
 
 // ============================================================================
-// Value
+// BangChannel — 작업 사이의 메시지 통로
 // ============================================================================
 
-/// 채널로 전달되는 값 — **데이터 전용**. 함수·채널·Future·TCP 핸들은 표현할 수 없으므로
-/// "채널로는 데이터만 보낸다"(SPEC 6.4)가 타입으로 보장된다. 모든 변형이 소유 데이터라
-/// 자동으로 Send + Sync다 (unsafe impl 불필요).
-#[derive(Clone)]
-pub enum Value {
-    Int(i64),
-    Float(f64),
-    Bool(bool),
-    Str(String),
-    Nil,
-    List(Vec<Value>),
-    Map(crate::omap::OrderedMap<Value>),
-    /// 불변 바이트 열 (값 의미론 — 불변이라 Arc 공유가 관찰상 깊은 복사와 동일)
-    Bytes(Arc<Vec<u8>>),
+struct ChannelState {
+    queue: VecDeque<VmValue>,
+    closed: bool,
+    /// select가 기다리는 신호들 (값이 들어오거나 닫히면 깨운다)
+    watchers: Vec<Arc<Signal>>,
 }
 
-impl Value {
-    pub fn type_name(&self) -> &'static str {
-        match self {
-            Value::Int(_) => "Int",
-            Value::Float(_) => "Float",
-            Value::Bool(_) => "Bool",
-            Value::Str(_) => "Str",
-            Value::Nil => "Nil",
-            Value::List(_) => "List",
-            Value::Map(_) => "Map",
-            Value::Bytes(_) => "Bytes",
-        }
-    }
-
-    pub fn is_truthy(&self) -> bool {
-        !matches!(self, Value::Bool(false) | Value::Nil)
-    }
-}
-
-impl fmt::Display for Value {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Value::Int(n) => write!(f, "{n}"),
-            Value::Float(n) => write!(f, "{}", crate::vm::fmt_float(*n)),
-            Value::Bool(b) => write!(f, "{b}"),
-            Value::Str(s) => write!(f, "{s}"),
-            Value::Nil => write!(f, "nil"),
-            Value::List(items) => {
-                write!(f, "[")?;
-                for (i, v) in items.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
-                    write!(f, "{v}")?;
-                }
-                write!(f, "]")
-            }
-            Value::Map(map) => {
-                write!(f, "{{")?;
-                for (i, (k, v)) in map.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
-                    write!(f, "{}: {v}", crate::vm::key_display(k))?;
-                }
-                write!(f, "}}")
-            }
-            Value::Bytes(b) => fmt_bytes(f, b),
-        }
-    }
-}
-
-impl fmt::Debug for Value {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, f)
-    }
-}
-
-// ============================================================================
-// BangChannel — 스레드 간 메시지 전달 (mpsc 기반)
-// ============================================================================
-
+/// 채널로 전달되는 값은 **데이터 전용**이다 (SPEC 6.4) — `check_sendable`을 지난 값만 넣는다.
+/// 데이터는 COW라 Arc만 옮겨도 받는 쪽이 고치면 그때 복사된다 (관찰상 깊은 복사와 같다).
 pub struct BangChannel {
-    sender: Mutex<Option<Sender<Value>>>,
-    receiver: Mutex<Receiver<Value>>,
+    state: Mutex<ChannelState>,
+    readable: Condvar,
+    writable: Condvar,
+    /// None = 무제한
+    capacity: Option<usize>,
 }
 
-impl std::fmt::Debug for BangChannel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for BangChannel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "<channel>")
+    }
+}
+
+impl Poke for BangChannel {
+    fn poke(&self) {
+        drop(self.lock());
+        self.readable.notify_all();
+        self.writable.notify_all();
     }
 }
 
 /// 논블로킹 수신 결과.
 pub enum TryRecv {
-    Value(Value),
-    Empty,  // 아직 값 없음 (열려 있음)
-    Closed, // 닫혔고 버퍼 비어 있음
+    Value(VmValue),
+    /// 아직 값 없음 (열려 있음)
+    Empty,
+    /// 닫혔고 버퍼도 비어 있음
+    Closed,
 }
 
 impl BangChannel {
-    pub fn new(_capacity: usize) -> Self {
-        let (tx, rx) = mpsc::channel();
+    pub fn new(capacity: Option<usize>) -> Self {
         Self {
-            sender: Mutex::new(Some(tx)),
-            receiver: Mutex::new(rx),
+            state: Mutex::new(ChannelState { queue: VecDeque::new(), closed: false, watchers: Vec::new() }),
+            readable: Condvar::new(),
+            writable: Condvar::new(),
+            capacity,
         }
     }
 
-    pub fn send(&self, value: Value) -> Result<(), RuntimeError> {
-        let guard = self.sender.lock().unwrap();
-        match &*guard {
-            Some(tx) => tx.send(value).map_err(|_| RuntimeError::no_span("채널 송신 실패: 수신단 없음")),
-            None => Err(RuntimeError::no_span("채널이 닫혔습니다")),
+    fn lock(&self) -> MutexGuard<'_, ChannelState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// 보내기. 용량이 정해진 채널이 가득 차면 자리가 날 때까지 기다린다.
+    pub fn send(self: &Arc<Self>, value: VmValue) -> Result<(), RuntimeError> {
+        let mut g = self.lock();
+        if let Some(cap) = self.capacity {
+            if g.queue.len() >= cap && !g.closed {
+                drop(g);
+                let _w = task::waiting_on(self.clone());
+                g = self.lock();
+                while g.queue.len() >= cap && !g.closed {
+                    task::check_cancel()?;
+                    g = self.writable.wait(g).unwrap_or_else(|p| p.into_inner());
+                }
+            }
+        }
+        if g.closed {
+            return Err(RuntimeError::no_span("채널이 닫혔습니다"));
+        }
+        g.queue.push_back(value);
+        for w in g.watchers.drain(..) {
+            w.set();
+        }
+        drop(g);
+        self.readable.notify_one();
+        Ok(())
+    }
+
+    /// 값이 올 때까지 기다려 받는다. 닫히고 비었으면 None.
+    pub fn recv(self: &Arc<Self>) -> Result<Option<VmValue>, RuntimeError> {
+        match self.try_recv() {
+            TryRecv::Value(v) => return Ok(Some(v)),
+            TryRecv::Closed => return Ok(None),
+            TryRecv::Empty => {}
+        }
+        let _w = task::waiting_on(self.clone());
+        let mut g = self.lock();
+        loop {
+            if let Some(v) = g.queue.pop_front() {
+                drop(g);
+                self.writable.notify_one();
+                return Ok(Some(v));
+            }
+            if g.closed {
+                return Ok(None);
+            }
+            task::check_cancel()?;
+            g = self.readable.wait(g).unwrap_or_else(|p| p.into_inner());
         }
     }
 
-    /// 블록되며 값을 수신. 채널이 닫히면 None.
-    pub fn recv(&self) -> Option<Value> {
-        // Mutex 를 취득한 채로 recv() 블록 → 단일 소비자면 문제 없음
-        self.receiver.lock().unwrap().recv().ok()
-    }
-
-    /// 논블로킹 수신 (select 용).
     pub fn try_recv(&self) -> TryRecv {
-        match self.receiver.lock().unwrap().try_recv() {
-            Ok(v) => TryRecv::Value(v),
-            Err(mpsc::TryRecvError::Empty) => TryRecv::Empty,
-            Err(mpsc::TryRecvError::Disconnected) => TryRecv::Closed,
+        let mut g = self.lock();
+        match g.queue.pop_front() {
+            Some(v) => {
+                drop(g);
+                self.writable.notify_one();
+                TryRecv::Value(v)
+            }
+            None if g.closed => TryRecv::Closed,
+            None => TryRecv::Empty,
         }
+    }
+
+    /// 다음에 값이 들어오거나 닫힐 때 신호를 받는다 (select용).
+    /// 등록 뒤에 다시 한 번 try_recv로 확인해야 놓치지 않는다.
+    pub fn watch(&self, s: Arc<Signal>) {
+        self.lock().watchers.push(s);
+    }
+
+    pub fn unwatch(&self, s: &Arc<Signal>) {
+        self.lock().watchers.retain(|w| !Arc::ptr_eq(w, s));
     }
 
     pub fn close(&self) {
-        let mut guard = self.sender.lock().unwrap();
-        *guard = None; // Sender 드롭 → 채널 닫힘 → recv() 반환
+        let mut g = self.lock();
+        g.closed = true;
+        for w in g.watchers.drain(..) {
+            w.set();
+        }
+        drop(g);
+        self.readable.notify_all();
+        self.writable.notify_all();
     }
 }
 

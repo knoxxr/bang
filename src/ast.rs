@@ -119,20 +119,38 @@ pub struct Stmt {
 #[derive(Debug, Clone)]
 pub enum StmtKind {
     /// `let name [: type] = value`
-    Let { name: String, ty: Option<TypeAnn>, value: Expr },
+    Let {
+        name: String,
+        ty: Option<TypeAnn>,
+        value: Expr,
+    },
     /// 표현식 문장
     Expr(Expr),
     /// `return [expr]`
     Return(Option<Expr>),
     /// `if cond { then } [else { else_ }]`
-    If { cond: Expr, then: Block, else_: Option<Block> },
+    If {
+        cond: Expr,
+        then: Block,
+        else_: Option<Block>,
+    },
     /// `while cond { body }`
-    While { cond: Expr, body: Block },
+    While {
+        cond: Expr,
+        body: Block,
+    },
     /// `let [a, b] = expr` — 리스트 분해 선언 (Phase 47). 길이가 다르면 런타임 에러.
-    LetUnpack { names: Vec<String>, value: Expr },
+    LetUnpack {
+        names: Vec<String>,
+        value: Expr,
+    },
     /// `for var in iter { body }` / `for a, b in iter { body }` (vars ≥ 1; 2개 이상이면 원소 분해,
     /// 맵은 [키, 값] 쌍으로 순회 — Phase 46)
-    For { vars: Vec<String>, iter: Expr, body: Block },
+    For {
+        vars: Vec<String>,
+        iter: Expr,
+        body: Block,
+    },
     /// 독립 블록 `{ ... }`
     Block(Block),
     /// `parallel { ... }`
@@ -140,7 +158,11 @@ pub enum StmtKind {
     Break,
     Continue,
     /// `try { body } catch name { handler }`
-    Try { body: Block, catch_var: String, handler: Block },
+    Try {
+        body: Block,
+        catch_var: String,
+        handler: Block,
+    },
     /// `throw expr`
     Throw(Expr),
 }
@@ -191,11 +213,22 @@ impl fmt::Display for UnaryOp {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryOp {
-    Add, Sub, Mul, Div, Mod,
-    Eq, Ne, Lt, Le, Gt, Ge,
-    And, Or,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
     /// `x in c` / `x not in c` — 리스트 원소·맵 키·부분 문자열·바이트 포함 (Phase 46)
-    In, NotIn,
+    In,
+    NotIn,
 }
 
 impl fmt::Display for BinaryOp {
@@ -206,15 +239,15 @@ impl fmt::Display for BinaryOp {
             BinaryOp::Mul => "*",
             BinaryOp::Div => "/",
             BinaryOp::Mod => "%",
-            BinaryOp::Eq  => "==",
-            BinaryOp::Ne  => "!=",
-            BinaryOp::Lt  => "<",
-            BinaryOp::Le  => "<=",
-            BinaryOp::Gt  => ">",
-            BinaryOp::Ge  => ">=",
+            BinaryOp::Eq => "==",
+            BinaryOp::Ne => "!=",
+            BinaryOp::Lt => "<",
+            BinaryOp::Le => "<=",
+            BinaryOp::Gt => ">",
+            BinaryOp::Ge => ">=",
             BinaryOp::And => "and",
-            BinaryOp::Or  => "or",
-            BinaryOp::In  => "in",
+            BinaryOp::Or => "or",
+            BinaryOp::In => "in",
             BinaryOp::NotIn => "not in",
         };
         write!(f, "{s}")
@@ -243,18 +276,42 @@ pub enum ExprKind {
     List(Vec<Expr>),
     Map(Vec<(MapKey, Expr)>),
     // 연산
-    Unary { op: UnaryOp, expr: Box<Expr> },
-    Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr> },
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinaryOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
     // 후위
-    Call { callee: Box<Expr>, args: Vec<Expr> },
-    Index { target: Box<Expr>, index: Box<Expr> },
-    Field { target: Box<Expr>, name: String },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Index {
+        target: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Field {
+        target: Box<Expr>,
+        name: String,
+    },
     /// `f"..."` 보간 문자열 (Phase 50): 글자 조각과 `{식[:형식]}` 조각을 이어 붙인 문자열.
     FString(Vec<FStringPart>),
     /// `if c { a } else { b }` 식 (Phase 47). 각 갈래의 마지막 문장(식)이 값. else 필수.
-    IfExpr { cond: Box<Expr>, then: Block, else_: Block },
+    IfExpr {
+        cond: Box<Expr>,
+        then: Block,
+        else_: Block,
+    },
     /// `target[start:end]` — 생략된 경계는 None (Phase 46)
-    Slice { target: Box<Expr>, start: Option<Box<Expr>>, end: Option<Box<Expr>> },
+    Slice {
+        target: Box<Expr>,
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+    },
     // 함수 / 클로저
     // name: Some("foo") 이면 본문 안에서 재귀 가능 (named fn 디슈가)
     // param_types/ret_type: 선택적 타입 힌트 (런타임 검증, None=미지정).
@@ -272,9 +329,16 @@ pub enum ExprKind {
     // 동시성
     Spawn(Box<Expr>),
     // 대입 (target: Ident / Index / Field 만 허용)
-    Assign { target: Box<Expr>, value: Box<Expr> },
+    Assign {
+        target: Box<Expr>,
+        value: Box<Expr>,
+    },
     /// 복합 대입 `target op= value` (target: Ident / Index / Field 경로). 경로 키는 한 번만 평가.
-    CompoundAssign { op: BinaryOp, target: Box<Expr>, value: Box<Expr> },
+    CompoundAssign {
+        op: BinaryOp,
+        target: Box<Expr>,
+        value: Box<Expr>,
+    },
 }
 
 // =============================================================================
@@ -426,7 +490,10 @@ fn dump_expr(out: &mut String, expr: &Expr, depth: usize) {
                 match p {
                     FStringPart::Lit(s) => out.push_str(&format!("{pad}  lit: {s:?}\n")),
                     FStringPart::Expr(e, spec) => {
-                        out.push_str(&format!("{pad}  expr{}:\n", spec.as_ref().map(|s| format!(" (:{s})")).unwrap_or_default()));
+                        out.push_str(&format!(
+                            "{pad}  expr{}:\n",
+                            spec.as_ref().map(|s| format!(" (:{s})")).unwrap_or_default()
+                        ));
                         dump_expr(out, e, depth + 2);
                     }
                 }

@@ -2,38 +2,45 @@
 
 use bang::ast::dump_program;
 use bang::compiler::compile;
-use bang::diagnostics::{Diagnostic, Severity};
-use bang::lexer::Lexer;
+use bang::diagnostics::{self, Diagnostic, Severity};
 use bang::lexer::token::Span;
+use bang::lexer::Lexer;
 use bang::parser::Parser;
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io;
 use std::process;
-use std::sync::{Arc, Mutex};
 
 fn main() {
+    // 넉넉한 스택의 스레드에서 실행한다 (깊이 중첩된 식·콜백)
+    if let Err(e) = bang::stack::run_big(real_main) {
+        eprintln!("오류: 스레드를 만들 수 없습니다: {e}");
+        process::exit(1);
+    }
+}
+
+fn real_main() {
     let args: Vec<String> = env::args().collect();
 
     // 인자 없이 실행 → REPL 진입 (Python 동작)
     if args.len() < 2 {
-        cmd_repl();
+        bang::repl::run();
         return;
     }
 
     match args[1].as_str() {
-        "run"      => cmd_run(&args[2..]),
-        "check"    => cmd_check(&args[2..]),
-        "build"    => cmd_build(&args[2..]),
-        "compile"  => cmd_compile(&args[2..]),
-        "repl"     => cmd_repl(),
+        "run" => cmd_run(&args[2..]),
+        "check" => cmd_check(&args[2..]),
+        "build" => cmd_build(&args[2..]),
+        "compile" => cmd_compile(&args[2..]),
+        "repl" => bang::repl::run(),
         "tokenize" => cmd_tokenize(&args[2..]),
-        "parse"    => cmd_parse(&args[2..]),
-        "add"      => cmd_add(&args[2..]),
-        "install"  => cmd_install(&args[2..]),
-        "new"      => cmd_new(&args[2..]),
-        "test"     => cmd_test(&args[2..]),
-        "fmt"      => cmd_fmt(&args[2..]),
+        "parse" => cmd_parse(&args[2..]),
+        "add" => cmd_add(&args[2..]),
+        "install" => cmd_install(&args[2..]),
+        "new" => cmd_new(&args[2..]),
+        "test" => cmd_test(&args[2..]),
+        "fmt" => cmd_fmt(&args[2..]),
         "help" | "--help" | "-h" => print_usage(),
         "version" | "--version" | "-V" => print_version(),
         other => {
@@ -176,26 +183,6 @@ fn diag(sev: Severity, stage: &'static str, message: String, display: String, sp
     Diagnostic::new(sev, stage, None, message, display, DIAG_FILE.get().cloned(), span, source)
 }
 
-/// 런타임 에러 진단: import한 모듈 안에서 난 에러면 그 모듈 파일·소스를 쓴다 (Phase 56). (진단, 그 소스)
-fn runtime_diag(e: &bang::runtime::RuntimeError, main_source: &str) -> (Diagnostic, String) {
-    let (file, src) = match &e.file {
-        Some(path) => (Some(path.to_string()), fs::read_to_string(path.as_ref()).unwrap_or_default()),
-        None => (DIAG_FILE.get().cloned(), main_source.to_string()),
-    };
-    let d = Diagnostic::new(Severity::Error, "runtime", Some(e.kind), e.message.clone(), e.to_string(), file, e.span, &src);
-    (d, src)
-}
-
-/// 런타임 에러 사람용 출력 (REPL·bang test·run 공통 — 힌트 포함).
-fn runtime_error_text(e: &bang::runtime::RuntimeError, main_source: &str) -> String {
-    let (d, src) = runtime_diag(e, main_source);
-    d.human(&src)
-}
-
-fn format_with_context(message: &str, span: Span, source: &str) -> String {
-    bang::diagnostics::with_context(message, span, source)
-}
-
 // ============================================================================
 // bang run
 // ============================================================================
@@ -254,7 +241,7 @@ fn cmd_run(args: &[String]) {
         bang::permissions::install(perms);
     }
     let source = read_source(path);
-    let prog   = lex_and_parse(&source, path);
+    let prog = lex_and_parse(&source, path);
 
     if dump_ast {
         print!("{}", dump_program(&prog));
@@ -289,7 +276,7 @@ fn run_vm_program(prog: &bang::ast::Program, source: &str, path: &str) {
     };
     let mut vm = bang::vm::Vm::new(out.global_count as usize, bang::vm::Output::Stdout);
     if let Err(e) = vm.run(out.main_fn) {
-        let (d, src) = runtime_diag(&e, source);
+        let (d, src) = diagnostics::runtime(&e, DIAG_FILE.get().map(|s| s.as_str()), source);
         emit(&d, &src);
         process::exit(1);
     }
@@ -308,7 +295,7 @@ fn cmd_check(args: &[String]) {
     };
     set_diag(if json { 2 } else { 0 }, path);
     let source = read_source(path);
-    let prog   = lex_and_parse(&source, path);
+    let prog = lex_and_parse(&source, path);
 
     let resolve_result = bang::resolver::resolve(&prog);
     for w in &resolve_result.warnings {
@@ -325,7 +312,10 @@ fn cmd_check(args: &[String]) {
     let type_errors = bang::typeck::check(&prog);
     if !type_errors.is_empty() {
         for e in &type_errors {
-            emit(&diag(Severity::Error, "type", e.message.clone(), format!("타입 오류: {}", e.message), e.span, &source), &source);
+            emit(
+                &diag(Severity::Error, "type", e.message.clone(), format!("타입 오류: {}", e.message), e.span, &source),
+                &source,
+            );
         }
         process::exit(1);
     }
@@ -334,9 +324,7 @@ fn cmd_check(args: &[String]) {
         Ok(_) if json_mode() => {}
         Ok(out) => {
             println!("OK: {path}");
-            println!("  전역 바인딩: {}개  opcodes: {}바이트",
-                out.global_count,
-                out.main_fn.chunk.code.len());
+            println!("  전역 바인딩: {}개  최상위 명령: {}개", out.global_count, out.main_fn.code.len());
         }
         Err(errors) => {
             for e in &errors {
@@ -356,10 +344,10 @@ fn cmd_build(args: &[String]) {
         eprintln!("오류: 파일 경로가 필요합니다");
         process::exit(1);
     }
-    let path   = &args[0];
+    let path = &args[0];
     set_diag(0, path);
     let source = read_source(path);
-    let prog   = lex_and_parse(&source, path);
+    let prog = lex_and_parse(&source, path);
 
     let resolve_result = bang::resolver::resolve(&prog);
     for w in &resolve_result.warnings {
@@ -374,11 +362,10 @@ fn cmd_build(args: &[String]) {
 
     match compile(&prog) {
         Ok(out) => {
-            let code_size = out.main_fn.chunk.code.len();
-            let const_count = out.main_fn.chunk.constants.len();
+            let code_size = out.main_fn.code.len();
+            let const_count = out.main_fn.consts.len();
             println!("빌드 완료: {path}");
-            println!("  전역: {}개  상수 풀: {}개  메인 opcode: {}바이트",
-                out.global_count, const_count, code_size);
+            println!("  전역: {}개  상수 풀: {}개  최상위 명령: {}개", out.global_count, const_count, code_size);
         }
         Err(errors) => {
             for e in &errors {
@@ -399,7 +386,7 @@ fn cmd_parse(args: &[String]) {
         process::exit(1);
     }
     let source = read_source(&args[0]);
-    let prog   = lex_and_parse(&source, &args[0]);
+    let prog = lex_and_parse(&source, &args[0]);
     print!("{}", dump_program(&prog));
 }
 
@@ -412,110 +399,17 @@ fn cmd_tokenize(args: &[String]) {
     let mut lexer = Lexer::new(&source);
     match lexer.tokenize() {
         Ok(tokens) => {
-            for t in &tokens { println!("{t}"); }
+            for t in &tokens {
+                println!("{t}");
+            }
             eprintln!("--- 토큰 {}개 ---", tokens.len());
         }
         Err(errors) => {
-            for e in &errors { eprintln!("{e}"); }
+            for e in &errors {
+                eprintln!("{e}");
+            }
             process::exit(1);
         }
-    }
-}
-
-// ============================================================================
-// Phase 7: REPL (인터프리터 기반, 지속 상태)
-// ============================================================================
-
-fn cmd_repl() {
-    eprintln!("Bang REPL v{}  (종료: exit(0) 또는 Ctrl+C)", env!("CARGO_PKG_VERSION"));
-    eprintln!();
-
-    // VM 기반 REPL: 전역(name→slot 맵 + 값 배열)을 스니펫 간 공유해 상태를 유지한다.
-    // try/catch·import·타입힌트·JSON/정규식/tcp 등 VM 전용 기능이 REPL에서도 동작.
-    let shared_globals: Arc<Mutex<Vec<bang::vm::VmValue>>> = Arc::new(Mutex::new(Vec::new()));
-    let output = bang::vm::Output::Stdout;
-    let mut globals_map: std::collections::HashMap<String, u16> = std::collections::HashMap::new();
-
-    let stdin = io::stdin();
-    let mut buf = String::new();
-    let mut depth: i32 = 0; // 열린 괄호/중괄호 깊이
-
-    loop {
-        // 프롬프트
-        if depth == 0 {
-            print!(">>> ");
-        } else {
-            print!("... ");
-        }
-        io::stdout().flush().unwrap();
-
-        buf.clear();
-        // 현재 행 읽기
-        let mut line = String::new();
-        match stdin.lock().read_line(&mut line) {
-            Ok(0) => break, // EOF
-            Ok(_) => {}
-            Err(e) => { eprintln!("읽기 오류: {e}"); break; }
-        }
-
-        // 중괄호/괄호 깊이 추적 (문자열 리터럴 안은 무시)
-        let in_depth_change = bracket_depth_delta(&line);
-        depth += in_depth_change;
-        buf.push_str(&line);
-
-        if depth > 0 {
-            // 미완성 식 — 더 읽기
-            continue;
-        }
-        if depth < 0 { depth = 0; }
-
-        let trimmed = buf.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        // 렉싱+파싱+실행
-        let tokens = match Lexer::new(trimmed).tokenize() {
-            Ok(t) => t,
-            Err(errors) => {
-                for e in &errors { eprintln!("렉서 오류: {e}"); }
-                continue;
-            }
-        };
-        let prog = match Parser::new(tokens).parse() {
-            Ok(p) => p,
-            Err(errors) => {
-                for e in &errors { eprintln!("파서 오류: {e}"); }
-                continue;
-            }
-        };
-
-        // 증분 컴파일 (이전 스니펫의 전역 슬롯 배치를 시드로 유지)
-        let out = match bang::compiler::compile_repl(&prog, &globals_map) {
-            Ok(o) => o,
-            Err(errors) => {
-                for e in &errors {
-                    eprintln!("{}", format_with_context(&e.to_string(), e.span, trimmed));
-                }
-                continue;
-            }
-        };
-        globals_map = out.global_names.clone();
-
-        // 전역 배열을 새 global_count 크기로 확장 (기존 값 유지)
-        {
-            let mut g = shared_globals.lock().unwrap();
-            if g.len() < out.global_count as usize {
-                g.resize(out.global_count as usize, bang::vm::VmValue::Nil);
-            }
-        }
-
-        // 스니펫마다 새 VM(공유 전역) — 이전 에러의 잔여 상태가 남지 않음
-        let mut vm = bang::vm::Vm::with_globals(shared_globals.clone(), output.clone());
-        if let Err(e) = vm.run(out.main_fn) {
-            eprintln!("{}", runtime_error_text(&e, trimmed));
-        }
-        // (print는 VM이 stdout에 직접 출력하므로 별도 echo 불필요)
     }
 }
 
@@ -538,7 +432,9 @@ fn cmd_compile(args: &[String]) {
                 }
                 output_path = Some(&args[i]);
             }
-            _ => { source_path = Some(&args[i]); }
+            _ => {
+                source_path = Some(&args[i]);
+            }
         }
         i += 1;
     }
@@ -555,14 +451,14 @@ fn cmd_compile(args: &[String]) {
 
     // 렉싱 + 파싱
     let source = read_source(source_path);
-    let prog   = lex_and_parse(&source, source_path);
+    let prog = lex_and_parse(&source, source_path);
 
     // C 트랜스파일
     let c_code = match bang::codegen::transpile_with_source(&prog, Some(&source)) {
         Ok(c) => c,
         Err(errors) => {
             for e in &errors {
-                eprintln!("{}", format_with_context(&e.to_string(), e.span, &source));
+                eprintln!("{}", diagnostics::with_context(&e.to_string(), e.span, &source));
             }
             process::exit(1);
         }
@@ -582,10 +478,7 @@ fn cmd_compile(args: &[String]) {
     let mut last_spawn_err: Option<std::io::Error> = None;
     let mut compiled = false;
     for compiler in candidates {
-        match std::process::Command::new(compiler)
-            .args(["-O2", "-lm", "-o", output_path, &c_path])
-            .status()
-        {
+        match std::process::Command::new(compiler).args(["-O2", "-lm", "-o", output_path, &c_path]).status() {
             Ok(s) if s.success() => {
                 compiled = true;
                 break;
@@ -654,12 +547,20 @@ fn install_dep(dep: &bang::pkg::Dependency) -> bool {
         cmd.arg("--branch").arg(rev);
     }
     cmd.arg(&dep.url).arg(&dest);
-    println!("설치 중: {} ← {}{}", dep.name, dep.url,
-        dep.rev.as_ref().map(|r| format!("@{r}")).unwrap_or_default());
+    println!("설치 중: {} ← {}{}", dep.name, dep.url, dep.rev.as_ref().map(|r| format!("@{r}")).unwrap_or_default());
     match cmd.status() {
-        Ok(s) if s.success() => { println!("완료: {}", dep.name); true }
-        Ok(s) => { eprintln!("git clone 실패 ({}): 종료 코드 {:?}", dep.name, s.code()); false }
-        Err(e) => { eprintln!("git 실행 오류: {e} (git이 설치돼 있는지 확인)"); false }
+        Ok(s) if s.success() => {
+            println!("완료: {}", dep.name);
+            true
+        }
+        Ok(s) => {
+            eprintln!("git clone 실패 ({}): 종료 코드 {:?}", dep.name, s.code());
+            false
+        }
+        Err(e) => {
+            eprintln!("git 실행 오류: {e} (git이 설치돼 있는지 확인)");
+            false
+        }
     }
 }
 
@@ -692,11 +593,7 @@ print(doubled)\n";
     let manifest = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n");
     let gitignore = "bang_modules/\n";
 
-    let files = [
-        ("main.bang", main_bang.to_string()),
-        ("bang.toml", manifest),
-        (".gitignore", gitignore.to_string()),
-    ];
+    let files = [("main.bang", main_bang.to_string()), ("bang.toml", manifest), (".gitignore", gitignore.to_string())];
     for (fname, content) in &files {
         if let Err(e) = std::fs::write(dir.join(fname), content) {
             eprintln!("{fname} 쓰기 실패: {e}");
@@ -751,30 +648,6 @@ fn cmd_install(_args: &[String]) {
         process::exit(1);
     }
     println!("모든 의존성 설치 완료 ({}개)", deps.len());
-}
-
-/// 한 줄에서 괄호 깊이 변화량 계산 (문자열 리터럴 대략 처리)
-fn bracket_depth_delta(line: &str) -> i32 {
-    let mut depth = 0i32;
-    let mut in_str = false;
-    let mut escape = false;
-    let mut str_char = '"';
-    for ch in line.chars() {
-        if escape { escape = false; continue; }
-        if in_str {
-            if ch == '\\' { escape = true; }
-            else if ch == str_char { in_str = false; }
-        } else {
-            match ch {
-                '"' | '\'' => { in_str = true; str_char = ch; }
-                '{' | '(' | '[' => depth += 1,
-                '}' | ')' | ']' => depth -= 1,
-                '#' => break, // 주석
-                _ => {}
-            }
-        }
-    }
-    depth
 }
 
 // ============================================================================
@@ -856,7 +729,9 @@ fn cmd_test(args: &[String]) {
         let tokens = match Lexer::new(&source).tokenize() {
             Ok(t) => t,
             Err(errs) => {
-                for e in errs { println!("  오류  {e}"); }
+                for e in errs {
+                    println!("  오류  {e}");
+                }
                 broken_files += 1;
                 continue;
             }
@@ -864,21 +739,27 @@ fn cmd_test(args: &[String]) {
         let prog = match Parser::new(tokens).parse() {
             Ok(p) => p,
             Err(errs) => {
-                for e in errs { println!("  오류  {e}"); }
+                for e in errs {
+                    println!("  오류  {e}");
+                }
                 broken_files += 1;
                 continue;
             }
         };
         let resolved = bang::resolver::resolve(&prog);
         if !resolved.errors.is_empty() {
-            for e in &resolved.errors { println!("  오류  {e}"); }
+            for e in &resolved.errors {
+                println!("  오류  {e}");
+            }
             broken_files += 1;
             continue;
         }
         let out = match bang::compiler::compile_main(&prog, &path) {
             Ok(o) => o,
             Err(errs) => {
-                for e in &errs { println!("  오류  {e}"); }
+                for e in &errs {
+                    println!("  오류  {e}");
+                }
                 broken_files += 1;
                 continue;
             }
@@ -890,10 +771,8 @@ fn cmd_test(args: &[String]) {
             continue;
         }
         // 선언 순서(전역 슬롯 순)대로 test_ 함수 실행
-        let mut tests: Vec<(&String, u16)> = out.global_names.iter()
-            .filter(|(n, _)| n.starts_with("test_"))
-            .map(|(n, s)| (n, *s))
-            .collect();
+        let mut tests: Vec<(&String, u16)> =
+            out.global_names.iter().filter(|(n, _)| n.starts_with("test_")).map(|(n, s)| (n, *s)).collect();
         tests.sort_by_key(|(_, s)| *s);
         if tests.is_empty() {
             println!("  (test_로 시작하는 함수 없음)");
@@ -908,8 +787,14 @@ fn cmd_test(args: &[String]) {
                 Some(Err(e)) => {
                     failed += 1;
                     println!("  FAIL  {name}");
-                    println!("{}", runtime_error_text(&e, &source)
-                        .lines().map(|l| format!("        {l}")).collect::<Vec<_>>().join("\n"));
+                    println!(
+                        "{}",
+                        diagnostics::runtime_text(&e, Some(&path), &source)
+                            .lines()
+                            .map(|l| format!("        {l}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    );
                 }
             }
         }

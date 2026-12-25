@@ -1,0 +1,3 @@
+let xs = range(1000000)
+let r = xs.map(fn(x) { return x * 2 }).filter(fn(x) { return x % 3 == 0 }).reduce(fn(a, b) { return a + b }, 0)
+print(r)

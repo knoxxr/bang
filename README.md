@@ -19,9 +19,9 @@ bang fanout.bang
 `asyncio.run` — 그리고 그 함수를 부르는 모든 함수가 `async`로 물든다(함수 색칠).
 bang에는 그게 없다. `spawn`/`parallel_map`만 있으면 된다.
 
-> **정직한 한계**: bang의 순차 실행 속도는 CPython보다 3~4배 느리다. bang이 이기는
-> 지점은 한 코어가 아니라 **머신 전체** — 색칠·락 없이 8코어를 다 쓰는 코드의
-> 단순함이다. 순차 성능이 전부라면 bang은 당신의 언어가 아니다. → [벤치마크](bench/README.md)
+> **정직한 한계**: 한 코어에서 bang은 CPython과 비슷하다 — 함수 호출·산술은 1.3~1.6배 빠르고 문자열·맵·콜백은
+> 1.5~1.7배 느리다. bang이 이기는 지점은 **머신 전체** — 색칠·락 없이 모든 코어를 쓰는 코드의 단순함이다.
+> 순차 성능이 전부라면 bang은 당신의 언어가 아니다. → [벤치마크](bench/README.md)
 
 ## 왜 bang인가
 
@@ -203,7 +203,7 @@ let sorted = sort(xs)  // sorted = [1, 2, 3], xs 는 그대로
 | 문자열 | `split(s,sep)` `join(l,sep)` `trim(s)` `trim_start(s)` `trim_end(s)` `replace(s,a,b)` `contains(s,sub)` `starts_with(s,p)` `ends_with(s,p)` `upper(s)` `lower(s)` `find(s,sub)` `chars(s)` `slice(s,start,end)` `repeat(s,n)` |
 | 수학 | `idiv(a,b)`(정수 몫 — `/`는 항상 float) `abs(x)` `sqrt(x)` `floor(x)` `ceil(x)` `round(x)` `pow(b,e)` `min(...)` `max(...)` `gcd(a,b)` `clamp(x,lo,hi)` `sign(x)` `sin(x)` `cos(x)` `tan(x)` `log(x)` `log10(x)` `exp(x)` `pi()` `e()` |
 | 집합(리스트) | `union(a,b)` `intersect(a,b)` `difference(a,b)` (중복 제거) |
-| 동시성 | `channel(...)` `send(c,v)` `recv(c)` `select(chans)` `close(c)` `wait(f)` `parallel_map(l,f)` |
+| 동시성 | `channel([n])` `send(c,v)` `recv(c)` `select(chans)` `close(c)` `wait(f)` `parallel_map(l,f)` |
 | 네트워킹(서버) | `tcp_listen(addr)` `tcp_accept(s)` `tcp_read(c)` `tcp_read_until(c,marker)` `tcp_write(c,s)` `tcp_send_file(c,path)` `tcp_set_timeout(c,ms)` `tcp_close(c)` |
 | 네트워킹(클라이언트) | `tcp_connect(addr)` `http_get(url)` `http_post(url, body[, headers[, options]])` `http_request(method, url[, body[, headers[, options]]])` → `{status, headers, body}` (http/https, 리다이렉트는 따라가지 않음, map/list body는 JSON, options: `timeout_ms`·줄 단위 스트리밍 `on_line` — LLM API 예제 `examples/llm_fanout.bang`) |
 | 경로 | `path_join(a, b, ...)` `path_basename(p)` `path_dirname(p)` `path_ext(p)` `path_abs(p)` |
@@ -431,7 +431,8 @@ print(f"fetched {len(pages)} pages")
   (also `--allow-write`, `--allow-run`, `--allow-env`). Not OS-level isolation (SPEC §17).
 - **LLM APIs**: `http_post(url, body, headers, {"timeout_ms": 120000, "on_line": fn(line) {...}})` streams
   responses line by line; see [`examples/llm_fanout.bang`](examples/llm_fanout.bang).
-- **Honest limits**: sequential execution is about 3–4× slower than CPython ([benchmarks](bench/README.md));
+- **Honest limits**: on one core bang is roughly on par with CPython — calls and arithmetic 1.3–1.6× faster, strings, maps and
+  callbacks 1.5–1.7× slower ([benchmarks](bench/README.md));
   memory is reference-counted with a generational cycle collector (see SPEC §15); the experimental native compiler
   (`bang compile`) supports only a small subset.
 - **Docs** are written in Korean first: [TUTORIAL](docs/TUTORIAL.md), [SPEC](docs/SPEC.md),

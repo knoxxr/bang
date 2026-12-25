@@ -4,7 +4,7 @@ Python으로 CPU 바운드 작업이나 동시 I/O를 해 본 적 있다면, 셋
 `threading`은 GIL 때문에 안 빨라지고, `multiprocessing`은 pickle 지옥이며,
 `asyncio`는 함수를 async로 물들인다. bang은 이 셋을 **하나의 방법**으로 없앤다 — `spawn`.
 
-> 정직하게: bang의 **순차** 실행은 CPython보다 3~4배 느리다([벤치마크](../bench/README.md)).
+> 정직하게: **한 코어**에서 bang은 CPython과 비슷하다([벤치마크](../bench/README.md)) — 속도 때문에 갈아탈 이유는 없다.
 > bang이 이기는 건 한 코어가 아니라 **머신 전체**, 그리고 **코드의 단순함**이다.
 
 ---
@@ -97,7 +97,7 @@ let codes = parallel_map(urls, fn(u) { return http_get(u).status })
 **bang이 당신의 언어인 경우**: 8코어를 다 쓰고 싶은데 GIL·색칠·pickle이 지겨울 때,
 스크립트~중간 규모 서비스에서 동시성 코드를 순차 코드만큼 쉽게 쓰고 싶을 때.
 
-**bang이 당신의 언어가 아닌 경우**: 순차 실행 속도가 전부일 때(CPython이 더 빠르다),
+**bang이 당신의 언어가 아닌 경우**: 순차 실행 속도가 전부일 때(CPython과 비슷할 뿐이고, 네이티브 확장도 JIT도 없다),
 거대한 기존 생태계(numpy/pandas 등)가 필요할 때, 대규모 프로덕션 팀의 안정성이 우선일 때.
 
 → 더 배우기: [튜토리얼](TUTORIAL.md) · [철학](PHILOSOPHY.md) · [벤치마크](../bench/README.md)

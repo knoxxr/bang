@@ -26,7 +26,10 @@ fn called_names(text: &str) -> BTreeSet<String> {
             }
             for name in head.split('/') {
                 let keyword = matches!(name, "fn" | "if" | "while" | "for" | "return" | "spawn");
-                if !keyword && !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+                if !keyword
+                    && !name.is_empty()
+                    && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                {
                     out.insert(name.to_string());
                 }
             }
@@ -81,7 +84,10 @@ fn llms_txt_code_blocks_parse() {
         }
         let tokens = bang::lexer::Lexer::new(&b).tokenize().unwrap_or_else(|e| panic!("렉서 오류 {e:?}\n---\n{b}"));
         if let Err(e) = bang::parser::Parser::new(tokens).parse() {
-            panic!("llms.txt 코드 블록 파스 오류: {}\n---\n{b}", e.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("; "));
+            panic!(
+                "llms.txt 코드 블록 파스 오류: {}\n---\n{b}",
+                e.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("; ")
+            );
         }
     }
 }
@@ -90,7 +96,11 @@ fn llms_txt_code_blocks_parse() {
 fn wiki_full_builtin_list_matches_table() {
     let page = read("wiki/표준-라이브러리.md");
     let names = builtins();
-    assert!(page.contains(&format!("내장 함수 **{}개**", names.len())), "위키 표준 라이브러리의 개수 표기가 실제({})와 다름", names.len());
+    assert!(
+        page.contains(&format!("내장 함수 **{}개**", names.len())),
+        "위키 표준 라이브러리의 개수 표기가 실제({})와 다름",
+        names.len()
+    );
     let list = section(&page, "## 전체 목록 (번호순)");
     let mut pairs = Vec::new();
     let toks: Vec<&str> = list.split_whitespace().collect();
@@ -113,5 +123,9 @@ fn vscode_grammar_lists_every_builtin() {
         .filter(|n| !grammar.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| w == **n))
         .collect();
     assert!(missing.is_empty(), "VS Code 문법에 빠진 빌트인: {missing:?}");
-    assert!(readme.contains(&format!("{}개 빌트인", names.len())), "VS Code README의 빌트인 개수가 실제({})와 다름", names.len());
+    assert!(
+        readme.contains(&format!("{}개 빌트인", names.len())),
+        "VS Code README의 빌트인 개수가 실제({})와 다름",
+        names.len()
+    );
 }

@@ -126,11 +126,14 @@ util = \"https://github.com/u/util\"
 ";
         let deps = parse_manifest(m);
         assert_eq!(deps.len(), 2);
-        assert_eq!(deps[0], Dependency {
-            name: "mathutils".into(),
-            url: "https://github.com/u/mathutils".into(),
-            rev: Some("v1.0.0".into()),
-        });
+        assert_eq!(
+            deps[0],
+            Dependency {
+                name: "mathutils".into(),
+                url: "https://github.com/u/mathutils".into(),
+                rev: Some("v1.0.0".into()),
+            }
+        );
         assert_eq!(deps[1].rev, None);
     }
 
@@ -162,14 +165,21 @@ util = \"https://github.com/u/util\"
     #[test]
     fn update_manifest_keeps_other_sections() {
         let deps = vec![Dependency { name: "a".into(), url: "https://x/a".into(), rev: Some("v1".into()) }];
-        let src = "# 내 앱\n[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nold = \"https://x/old\"\n";
+        let src =
+            "# 내 앱\n[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nold = \"https://x/old\"\n";
         let out = update_manifest(src, &deps);
-        assert_eq!(out, "# 내 앱\n[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\na = \"https://x/a@v1\"\n");
+        assert_eq!(
+            out,
+            "# 내 앱\n[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\na = \"https://x/a@v1\"\n"
+        );
         // 의존성 섹션 뒤에 다른 섹션이 있어도 보존
         let src2 = "[dependencies]\nold = \"u\"\n[extra]\nk = 1\n";
         assert_eq!(update_manifest(src2, &deps), "[dependencies]\na = \"https://x/a@v1\"\n\n[extra]\nk = 1\n");
         // 섹션이 없으면 끝에 추가
-        assert_eq!(update_manifest("[package]\nname = \"p\"\n", &deps), "[package]\nname = \"p\"\n\n[dependencies]\na = \"https://x/a@v1\"\n");
+        assert_eq!(
+            update_manifest("[package]\nname = \"p\"\n", &deps),
+            "[package]\nname = \"p\"\n\n[dependencies]\na = \"https://x/a@v1\"\n"
+        );
         assert_eq!(update_manifest("", &deps), "[dependencies]\na = \"https://x/a@v1\"\n");
         assert_eq!(parse_manifest(&update_manifest(src, &deps)), deps);
     }

@@ -22,11 +22,7 @@ fn run_with_module(module_src: &str, main_src: &str) -> String {
     // 메인은 상대경로 import를 쓰므로 cwd를 dir로 설정해 실행.
     fs::write(&main_path, main_src).expect("메인 쓰기 실패");
 
-    let out = Command::new(BANG)
-        .arg("main.bang")
-        .current_dir(&dir)
-        .output()
-        .expect("실행 실패");
+    let out = Command::new(BANG).arg("main.bang").current_dir(&dir).output().expect("실행 실패");
 
     let _ = fs::remove_file(&module_path);
     let _ = fs::remove_file(&main_path);
@@ -48,16 +44,10 @@ fn test_named_module_resolution() {
     let dir = std::env::temp_dir().join(format!("bang_pkg_{}_{n}", std::process::id()));
     let modir = dir.join("bang_modules").join("mathutils");
     let _ = fs::create_dir_all(&modir);
-    fs::write(modir.join("mathutils.bang"),
-        "let pi = 3.14159\nfn square(x) { return x * x }\n").expect("모듈 쓰기");
-    fs::write(dir.join("app.bang"),
-        "let m = import(\"mathutils\")\nprint(m.square(5))\n").expect("앱 쓰기");
+    fs::write(modir.join("mathutils.bang"), "let pi = 3.14159\nfn square(x) { return x * x }\n").expect("모듈 쓰기");
+    fs::write(dir.join("app.bang"), "let m = import(\"mathutils\")\nprint(m.square(5))\n").expect("앱 쓰기");
 
-    let out = Command::new(BANG)
-        .arg("app.bang")
-        .current_dir(&dir)
-        .output()
-        .expect("실행 실패");
+    let out = Command::new(BANG).arg("app.bang").current_dir(&dir).output().expect("실행 실패");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let _ = fs::remove_dir_all(&dir);
 
@@ -109,11 +99,7 @@ fn test_circular_import_errors_not_crash() {
     fs::write(dir.join("b.bang"), "let a = import(\"a.bang\")\nlet vb = 2\n").unwrap();
     fs::write(dir.join("main.bang"), "let a = import(\"a.bang\")\nprint(\"no\")\n").unwrap();
 
-    let out = Command::new(BANG)
-        .arg("main.bang")
-        .current_dir(&dir)
-        .output()
-        .expect("실행 실패");
+    let out = Command::new(BANG).arg("main.bang").current_dir(&dir).output().expect("실행 실패");
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     let _ = fs::remove_dir_all(&dir);
 
@@ -180,12 +166,23 @@ fn test_import_relative_to_importing_file() {
     fs::create_dir_all(app.join("bang_modules/pkg")).unwrap();
     fs::write(app.join("lib/geometry.bang"), "let PI = 3\n").unwrap();
     // lib/shapes.bang이 같은 폴더의 geometry.bang을 그냥 이름으로 가져온다
-    fs::write(app.join("lib/shapes.bang"), "let geo = import(\"geometry.bang\")\nlet util = import(\"util\")\nfn area(r) { return geo.PI * r * r }\n").unwrap();
+    fs::write(
+        app.join("lib/shapes.bang"),
+        "let geo = import(\"geometry.bang\")\nlet util = import(\"util\")\nfn area(r) { return geo.PI * r * r }\n",
+    )
+    .unwrap();
     fs::write(app.join("bang_modules/util/util.bang"), "fn twice(x) { return x * 2 }\n").unwrap();
-    fs::write(app.join("bang_modules/pkg/pkg.bang"), "let u = import(\"util\")\nfn go() { return u.twice(21) }\n").unwrap();
-    fs::write(app.join("main.bang"), "let s = import(\"lib/shapes.bang\")\nprint(s.area(2), s.util.twice(5))\nprint(import(\"pkg\").go())\n").unwrap();
+    fs::write(app.join("bang_modules/pkg/pkg.bang"), "let u = import(\"util\")\nfn go() { return u.twice(21) }\n")
+        .unwrap();
+    fs::write(
+        app.join("main.bang"),
+        "let s = import(\"lib/shapes.bang\")\nprint(s.area(2), s.util.twice(5))\nprint(import(\"pkg\").go())\n",
+    )
+    .unwrap();
     // 프로젝트 루트, 상위 디렉터리, 하위 디렉터리 어디서 실행해도 같다
-    for (cwd, script) in [(app.clone(), "main.bang"), (root.clone(), "app/main.bang"), (app.join("lib"), "../main.bang")] {
+    for (cwd, script) in
+        [(app.clone(), "main.bang"), (root.clone(), "app/main.bang"), (app.join("lib"), "../main.bang")]
+    {
         let out = Command::new(BANG).arg(script).current_dir(&cwd).output().expect("실행 실패");
         assert!(out.status.success(), "{cwd:?}: {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout), "12 10\n42\n", "{cwd:?}");

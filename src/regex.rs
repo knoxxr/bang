@@ -55,10 +55,14 @@ struct ReParser {
 }
 
 impl ReParser {
-    fn peek(&self) -> Option<char> { self.chars.get(self.pos).copied() }
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
     fn next(&mut self) -> Option<char> {
         let c = self.peek();
-        if c.is_some() { self.pos += 1; }
+        if c.is_some() {
+            self.pos += 1;
+        }
         c
     }
 
@@ -78,7 +82,9 @@ impl ReParser {
     fn parse_concat(&mut self) -> Result<Re, String> {
         let mut nodes = Vec::new();
         while let Some(c) = self.peek() {
-            if c == '|' || c == ')' { break; }
+            if c == '|' || c == ')' {
+                break;
+            }
             nodes.push(self.parse_quant()?);
         }
         match nodes.len() {
@@ -91,13 +97,20 @@ impl ReParser {
     fn parse_quant(&mut self) -> Result<Re, String> {
         let atom = self.parse_atom()?;
         match self.peek() {
-            Some('*') => { self.pos += 1; Ok(Re::Star(Box::new(atom))) }
-            Some('+') => { self.pos += 1; Ok(Re::Plus(Box::new(atom))) }
-            Some('?') => { self.pos += 1; Ok(Re::Opt(Box::new(atom))) }
-            // {n} {n,} {n,m} — 숫자가 바로 뒤따를 때만 수량자로 취급
-            Some('{') if self.chars.get(self.pos + 1).is_some_and(|c| c.is_ascii_digit()) => {
-                self.parse_brace(atom)
+            Some('*') => {
+                self.pos += 1;
+                Ok(Re::Star(Box::new(atom)))
             }
+            Some('+') => {
+                self.pos += 1;
+                Ok(Re::Plus(Box::new(atom)))
+            }
+            Some('?') => {
+                self.pos += 1;
+                Ok(Re::Opt(Box::new(atom)))
+            }
+            // {n} {n,} {n,m} — 숫자가 바로 뒤따를 때만 수량자로 취급
+            Some('{') if self.chars.get(self.pos + 1).is_some_and(|c| c.is_ascii_digit()) => self.parse_brace(atom),
             _ => Ok(atom),
         }
     }
@@ -107,13 +120,20 @@ impl ReParser {
         self.pos += 1; // {
         let read_num = |s: &mut Self| -> Option<usize> {
             let start = s.pos;
-            while s.peek().is_some_and(|c| c.is_ascii_digit()) { s.pos += 1; }
-            if s.pos == start { return None; }
+            while s.peek().is_some_and(|c| c.is_ascii_digit()) {
+                s.pos += 1;
+            }
+            if s.pos == start {
+                return None;
+            }
             s.chars[start..s.pos].iter().collect::<String>().parse().ok()
         };
         let n = read_num(self).ok_or("{ } 안에 숫자 필요")?;
         let (min, max): (usize, Option<usize>) = match self.peek() {
-            Some('}') => { self.pos += 1; (n, Some(n)) }
+            Some('}') => {
+                self.pos += 1;
+                (n, Some(n))
+            }
             Some(',') => {
                 self.pos += 1;
                 if self.peek() == Some('}') {
@@ -121,7 +141,9 @@ impl ReParser {
                     (n, None) // {n,}
                 } else {
                     let m = read_num(self).ok_or("{n,m} 의 m 필요")?;
-                    if self.peek() != Some('}') { return Err("닫는 '}' 없음".into()); }
+                    if self.peek() != Some('}') {
+                        return Err("닫는 '}' 없음".into());
+                    }
                     self.pos += 1;
                     (n, Some(m))
                 }
@@ -129,7 +151,9 @@ impl ReParser {
             _ => return Err("{ } 문법 오류".into()),
         };
         if let Some(mx) = max {
-            if mx < min { return Err("{n,m} 에서 m < n".into()); }
+            if mx < min {
+                return Err("{n,m} 에서 m < n".into());
+            }
         }
         // 반복 상한: 디슈가(복제)가 폭주하지 않게 방어
         if min > 1000 || max.is_some_and(|m| m > 1000) {
@@ -137,10 +161,16 @@ impl ReParser {
         }
         // 디슈가: n개 필수 + (max-n)개 선택 / 또는 무제한이면 Star
         let mut parts: Vec<Re> = Vec::new();
-        for _ in 0..min { parts.push(atom.clone()); }
+        for _ in 0..min {
+            parts.push(atom.clone());
+        }
         match max {
             None => parts.push(Re::Star(Box::new(atom))),
-            Some(mx) => { for _ in min..mx { parts.push(Re::Opt(Box::new(atom.clone()))); } }
+            Some(mx) => {
+                for _ in min..mx {
+                    parts.push(Re::Opt(Box::new(atom.clone())));
+                }
+            }
         }
         Ok(match parts.len() {
             0 => Re::Empty,
@@ -190,7 +220,10 @@ impl ReParser {
 
     fn parse_class(&mut self) -> Result<Re, String> {
         let mut neg = false;
-        if self.peek() == Some('^') { neg = true; self.pos += 1; }
+        if self.peek() == Some('^') {
+            neg = true;
+            self.pos += 1;
+        }
         let mut items = Vec::new();
         loop {
             match self.next() {
@@ -242,7 +275,10 @@ fn class_match(neg: bool, items: &[ClassItem], c: char) -> bool {
             ClassItem::Range(a, b) => *a <= c && c <= *b,
             ClassItem::Shorthand(k) => shorthand_match(*k, c),
         };
-        if m { hit = true; break; }
+        if m {
+            hit = true;
+            break;
+        }
     }
     hit ^ neg
 }
@@ -272,7 +308,11 @@ fn compile_node(re: &Re, prog: &mut Vec<Inst>) {
         Re::Start => prog.push(Inst::Start),
         Re::End => prog.push(Inst::End),
         Re::Class { neg, items } => prog.push(Inst::Class { neg: *neg, items: items.clone() }),
-        Re::Concat(nodes) => { for n in nodes { compile_node(n, prog); } }
+        Re::Concat(nodes) => {
+            for n in nodes {
+                compile_node(n, prog);
+            }
+        }
         Re::Group(idx, inner) => {
             prog.push(Inst::Save(2 * idx));
             compile_node(inner, prog);
@@ -297,7 +337,9 @@ fn compile_node(re: &Re, prog: &mut Vec<Inst>) {
                 }
             }
             let end = prog.len();
-            for j in jmp_ends { prog[j] = Inst::Jmp(end); }
+            for j in jmp_ends {
+                prog[j] = Inst::Jmp(end);
+            }
         }
         Re::Star(inner) => {
             let l1 = prog.len();
@@ -359,24 +401,60 @@ impl Regex {
         while let Some((mut pc, mut sp, mut saves)) = stack.pop() {
             loop {
                 steps += 1;
-                if steps > STEP_LIMIT { return None; }
+                if steps > STEP_LIMIT {
+                    return None;
+                }
                 match &self.prog[pc] {
                     Inst::Match => return Some(saves),
                     Inst::Char(c) => {
-                        if sp < chars.len() && chars[sp] == *c { pc += 1; sp += 1; } else { break; }
+                        if sp < chars.len() && chars[sp] == *c {
+                            pc += 1;
+                            sp += 1;
+                        } else {
+                            break;
+                        }
                     }
                     Inst::Any => {
-                        if sp < chars.len() && chars[sp] != '\n' { pc += 1; sp += 1; } else { break; }
+                        if sp < chars.len() && chars[sp] != '\n' {
+                            pc += 1;
+                            sp += 1;
+                        } else {
+                            break;
+                        }
                     }
                     Inst::Class { neg, items } => {
-                        if sp < chars.len() && class_match(*neg, items, chars[sp]) { pc += 1; sp += 1; } else { break; }
+                        if sp < chars.len() && class_match(*neg, items, chars[sp]) {
+                            pc += 1;
+                            sp += 1;
+                        } else {
+                            break;
+                        }
                     }
-                    Inst::Start => { if sp == 0 { pc += 1; } else { break; } }
-                    Inst::End => { if sp == chars.len() { pc += 1; } else { break; } }
-                    Inst::Jmp(a) => { pc = *a; }
-                    Inst::Split(a, b) => { stack.push((*b, sp, saves.clone())); pc = *a; }
+                    Inst::Start => {
+                        if sp == 0 {
+                            pc += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    Inst::End => {
+                        if sp == chars.len() {
+                            pc += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    Inst::Jmp(a) => {
+                        pc = *a;
+                    }
+                    Inst::Split(a, b) => {
+                        stack.push((*b, sp, saves.clone()));
+                        pc = *a;
+                    }
                     Inst::Save(n) => {
-                        if let Some(slot) = saves.get_mut(*n) { *slot = Some(sp); }
+                        if let Some(slot) = saves.get_mut(*n) {
+                            *slot = Some(sp);
+                        }
                         pc += 1;
                     }
                 }
@@ -402,7 +480,9 @@ impl Regex {
     pub fn captures(&self, chars: &[char]) -> Option<Vec<Option<(usize, usize)>>> {
         for start in 0..=chars.len() {
             if let Some(saves) = self.run_at(chars, start) {
-                if saves[0].is_none() { continue; }
+                if saves[0].is_none() {
+                    continue;
+                }
                 let groups = saves.len() / 2;
                 let mut out = Vec::with_capacity(groups);
                 for g in 0..groups {

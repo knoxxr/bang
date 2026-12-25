@@ -14,8 +14,7 @@ static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn temp_bang(contents: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let path =
-        std::env::temp_dir().join(format!("bang_cli_{}_{n}.bang", std::process::id()));
+    let path = std::env::temp_dir().join(format!("bang_cli_{}_{n}.bang", std::process::id()));
     fs::write(&path, contents).expect("임시 파일 쓰기 실패");
     path
 }
@@ -75,18 +74,9 @@ fn test_shebang_file_runs() {
 /// 표준 입력에서 소스 읽기: `echo '...' | bang -`.
 #[test]
 fn test_stdin_execution() {
-    let mut child = Command::new(BANG)
-        .arg("-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("spawn 실패");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"print(1 + 2)\n")
-        .expect("stdin 쓰기 실패");
+    let mut child =
+        Command::new(BANG).arg("-").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("spawn 실패");
+    child.stdin.take().unwrap().write_all(b"print(1 + 2)\n").expect("stdin 쓰기 실패");
     let out = child.wait_with_output().expect("대기 실패");
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout), "3\n");
@@ -95,10 +85,7 @@ fn test_stdin_execution() {
 /// 존재하지 않는 파일/알 수 없는 명령 → 비정상 종료 + 안내.
 #[test]
 fn test_unknown_arg_fails() {
-    let out = Command::new(BANG)
-        .arg("does_not_exist.bang")
-        .output()
-        .expect("실행 실패");
+    let out = Command::new(BANG).arg("does_not_exist.bang").output().expect("실행 실패");
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("알 수 없는 명령") || stderr.contains("존재하지 않는"));
@@ -136,11 +123,7 @@ fn test_bang_new_scaffold() {
 fn test_removed_backend_flags_error_clearly() {
     let path = temp_bang("print(1)\n");
     for flag in ["--interp", "--jit"] {
-        let out = Command::new(BANG)
-            .args(["run", flag])
-            .arg(&path)
-            .output()
-            .expect("실행 실패");
+        let out = Command::new(BANG).args(["run", flag]).arg(&path).output().expect("실행 실패");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{flag}: 실패해야 함");
         assert!(stderr.contains("제거"), "{flag}: stderr = {stderr}");
@@ -219,12 +202,8 @@ fn test_bang_fmt_check_and_write() {
 fn test_broken_pipe_exits_quietly() {
     use std::io::{BufRead, BufReader};
     let script = temp_bang("for i in range(1000000) { print(i) }\n");
-    let mut child = Command::new(BANG)
-        .arg(&script)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("실행 실패");
+    let mut child =
+        Command::new(BANG).arg(&script).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("실행 실패");
     {
         let stdout = child.stdout.take().unwrap();
         let mut first = String::new();
@@ -250,12 +229,8 @@ fn test_script_args_passed_to_script() {
 #[test]
 fn test_input_returns_nil_at_eof() {
     let p = temp_bang("let lines = []\nwhile true {\n    let l = input()\n    if l == nil { break }\n    lines += [l]\n}\nprint(lines, len(lines))\n");
-    let mut child = Command::new(BANG)
-        .arg(&p)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("spawn 실패");
+    let mut child =
+        Command::new(BANG).arg(&p).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("spawn 실패");
     child.stdin.take().unwrap().write_all(b"a\n\nb\n").expect("stdin 쓰기 실패");
     let out = child.wait_with_output().expect("대기 실패");
     assert!(out.status.success());

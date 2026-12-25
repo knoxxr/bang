@@ -25,10 +25,7 @@ pub struct Reactor {
 
 impl Reactor {
     pub fn new() -> io::Result<Self> {
-        Ok(Self {
-            poller: Poller::new()?,
-            events: Events::new(),
-        })
+        Ok(Self { poller: Poller::new()?, events: Events::new() })
     }
 
     /// 소스를 readable 관심으로 등록한다. key로 이벤트를 식별한다.

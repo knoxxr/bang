@@ -23,15 +23,22 @@ fn test_serve_event_many_concurrent_connections() {
     let addr = format!("127.0.0.1:{port}");
 
     let script = tmp("server");
-    fs::write(&script, format!(r#"
+    fs::write(
+        &script,
+        format!(
+            r#"
 fn handle(req) {{
     let body = "ok"
     return "HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)) + "\r\nConnection: keep-alive\r\n\r\n" + body
 }}
 serve_event("{addr}", handle)
-"#)).unwrap();
+"#
+        ),
+    )
+    .unwrap();
 
-    let mut child: Child = Command::new(BANG).arg(&script)
+    let mut child: Child = Command::new(BANG)
+        .arg(&script)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -40,7 +47,10 @@ serve_event("{addr}", handle)
     // 서버가 listen 할 때까지 대기
     let mut up = false;
     for _ in 0..50 {
-        if TcpStream::connect(&addr).is_ok() { up = true; break; }
+        if TcpStream::connect(&addr).is_ok() {
+            up = true;
+            break;
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(up, "서버가 뜨지 않음");
@@ -63,7 +73,9 @@ serve_event("{addr}", handle)
     for s in &mut streams {
         let mut buf = [0u8; 256];
         if let Ok(n) = s.read(&mut buf) {
-            if String::from_utf8_lossy(&buf[..n]).contains("ok") { ok += 1; }
+            if String::from_utf8_lossy(&buf[..n]).contains("ok") {
+                ok += 1;
+            }
         }
     }
 
@@ -81,19 +93,30 @@ fn test_serve_event_keep_alive_multiple_requests() {
     let addr = format!("127.0.0.1:{port}");
 
     let script = tmp("ka");
-    fs::write(&script, format!(r#"
+    fs::write(
+        &script,
+        format!(
+            r#"
 fn handle(req) {{
     let body = "pong"
     return "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n" + body
 }}
 serve_event("{addr}", handle)
-"#)).unwrap();
+"#
+        ),
+    )
+    .unwrap();
 
-    let mut child = Command::new(BANG).arg(&script)
-        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-        .spawn().expect("서버 실행 실패");
+    let mut child = Command::new(BANG)
+        .arg(&script)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("서버 실행 실패");
     for _ in 0..50 {
-        if TcpStream::connect(&addr).is_ok() { break; }
+        if TcpStream::connect(&addr).is_ok() {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
 

@@ -31,13 +31,10 @@ fn test_all_examples_parse_without_error() {
             continue;
         }
 
-        let source = fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("{}: 읽기 실패: {e}", path.display()));
+        let source = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: 읽기 실패: {e}", path.display()));
 
         let mut lexer = Lexer::new(&source);
-        let tokens = lexer
-            .tokenize()
-            .unwrap_or_else(|e| panic!("{}: 토큰화 실패: {e:?}", path.display()));
+        let tokens = lexer.tokenize().unwrap_or_else(|e| panic!("{}: 토큰화 실패: {e:?}", path.display()));
 
         Parser::new(tokens).parse().unwrap_or_else(|errs| {
             for e in &errs {
@@ -143,12 +140,16 @@ fn test_higher_order_parsed() {
     let source = include_str!("../examples/higher_order.bang");
     let prog = parse_source(source);
     // apply, double, square 함수 + make_multiplier
-    let fn_count = prog.stmts.iter().filter(|s| {
-        if let StmtKind::Let { value, .. } = &s.kind {
-            matches!(value.kind, ExprKind::Function { .. })
-        } else {
-            false
-        }
-    }).count();
+    let fn_count = prog
+        .stmts
+        .iter()
+        .filter(|s| {
+            if let StmtKind::Let { value, .. } = &s.kind {
+                matches!(value.kind, ExprKind::Function { .. })
+            } else {
+                false
+            }
+        })
+        .count();
     assert!(fn_count >= 4, "함수 >= 4개 기대");
 }

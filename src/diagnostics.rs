@@ -9,6 +9,7 @@
 //! 있을 때만 힌트를 붙인다.
 
 use crate::lexer::token::Span;
+use crate::runtime::{RuntimeError, TraceFrame};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -31,6 +32,8 @@ pub struct Diagnostic {
     pub file: Option<String>,
     pub span: Span,
     pub hint: Option<&'static str>,
+    /// 런타임 에러의 호출 경로 (안쪽부터). 최상위에서 난 에러면 비어 있다.
+    pub trace: Vec<TraceFrame>,
 }
 
 impl Diagnostic {
@@ -52,7 +55,7 @@ impl Diagnostic {
         } else {
             None
         };
-        Self { severity, stage, kind, message, display, file, span, hint }
+        Self { severity, stage, kind, message, display, file, span, hint, trace: Vec::new() }
     }
 
     /// 사람용: 메시지 + 소스 줄 + ^ 표시 (+ 힌트).
@@ -61,6 +64,13 @@ impl Diagnostic {
         if let Some(h) = self.hint {
             out.push_str("\n  = 힌트: ");
             out.push_str(h);
+        }
+        if !self.trace.is_empty() {
+            out.push_str("\n호출 경로 (안쪽부터):");
+            for t in &self.trace {
+                out.push_str("\n  ");
+                out.push_str(&frame_text(t));
+            }
         }
         out
     }
@@ -82,9 +92,49 @@ impl Diagnostic {
             self.span.col,
             self.hint.map(json_str).unwrap_or_else(|| "null".into()),
         ));
+        if !self.trace.is_empty() {
+            let frames: Vec<String> = self.trace.iter().map(frame_json).collect();
+            o.push_str(&format!(",\"trace\":[{}]", frames.join(",")));
+        }
         o.push('}');
         o
     }
+}
+
+fn frame_text(t: &TraceFrame) -> String {
+    let name = t.func.as_deref().unwrap_or("fn(익명)");
+    match (&t.file, t.span.line) {
+        (_, 0) => name.to_string(),
+        (Some(f), l) => format!("{name} ({f} {l}:{})", t.span.col),
+        (None, l) => format!("{name} ({l}:{})", t.span.col),
+    }
+}
+
+fn frame_json(t: &TraceFrame) -> String {
+    let opt = |s: Option<&str>| s.map_or_else(|| "null".to_string(), json_str);
+    let (func, file) = (opt(t.func.as_deref()), opt(t.file.as_deref()));
+    format!("{{\"func\":{func},\"file\":{file},\"line\":{},\"col\":{}}}", t.span.line, t.span.col)
+}
+
+/// 런타임 에러의 진단과 그 소스: import한 모듈 안에서 난 에러면 그 모듈 파일을 쓴다.
+pub fn runtime(e: &RuntimeError, main_file: Option<&str>, main_source: &str) -> (Diagnostic, String) {
+    let (file, src) = match &e.file {
+        Some(path) => (Some(path.to_string()), std::fs::read_to_string(path.as_ref()).unwrap_or_default()),
+        None => (main_file.map(String::from), main_source.to_string()),
+    };
+    let mut d =
+        Diagnostic::new(Severity::Error, "runtime", Some(e.kind), e.message.clone(), e.to_string(), file, e.span, &src);
+    // 최상위 코드에서 바로 난 에러는 위치 하나로 충분하다
+    if e.trace.len() > 1 {
+        d.trace = e.trace.clone();
+    }
+    (d, src)
+}
+
+/// 런타임 에러의 사람용 출력.
+pub fn runtime_text(e: &RuntimeError, main_file: Option<&str>, main_source: &str) -> String {
+    let (d, src) = runtime(e, main_file, main_source);
+    d.human(&src)
 }
 
 /// 기존 사람용 형식: 메시지 / 줄 번호 | 소스 / ^ 표시.
@@ -155,7 +205,9 @@ pub fn hint_for(stage: &str, message: &str, line: &str) -> Option<&'static str> 
     if stage == "runtime" {
         // 런타임은 메시지에 그 이름이 나올 때만 (같은 줄의 다른 원인 에러에 엉뚱한 힌트를 달지 않게)
         if message.contains("'append'") {
-            return Some("리스트에 추가는 `xs += [v]` (또는 `xs = xs.push(v)`) — 리스트는 값이라 제자리에서 바뀌지 않습니다");
+            return Some(
+                "리스트에 추가는 `xs += [v]` (또는 `xs = xs.push(v)`) — 리스트는 값이라 제자리에서 바뀌지 않습니다",
+            );
         }
         if message.contains("'length'") || message.contains("'size'") || message.contains("'count'") {
             return Some("길이는 `len(x)`");
@@ -263,7 +315,9 @@ mod tests {
         assert!(h("print(a if c else b)").unwrap().contains("조건식"));
         assert!(h("try {} except e {}").unwrap().contains("catch"));
         assert!(h("var q = 1").unwrap().contains("let"));
-        assert!(hint_for("runtime", "필드 접근: List 에 필드 'append' 없음", "xs.append(2)").unwrap().contains("+= [v]"));
+        assert!(hint_for("runtime", "필드 접근: List 에 필드 'append' 없음", "xs.append(2)")
+            .unwrap()
+            .contains("+= [v]"));
     }
 
     #[test]

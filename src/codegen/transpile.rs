@@ -24,7 +24,7 @@ use crate::lexer::token::Span;
 #[derive(Debug, Clone)]
 pub struct TranspileError {
     pub message: String,
-    pub span:    Span,
+    pub span: Span,
 }
 
 impl TranspileError {
@@ -337,9 +337,9 @@ static BV bv_max_f(BV a,BV b){return bv_gt(a,b)?a:b;}
 // ============================================================================
 
 pub struct Transpiler {
-    out:      String,
-    indent:   usize,
-    errors:   Vec<TranspileError>,
+    out: String,
+    indent: usize,
+    errors: Vec<TranspileError>,
     /// 최상위 사용자 함수 이름 집합 (forward-decl 및 call-site 구분용)
     user_fns: HashSet<String>,
     /// 현재 스코프에서 이미 선언된 변수 이름 (C 재선언 방지)
@@ -351,10 +351,10 @@ pub struct Transpiler {
 impl Transpiler {
     fn new() -> Self {
         Self {
-            out:         String::with_capacity(4096),
-            indent:      0,
-            errors:      Vec::new(),
-            user_fns:    HashSet::new(),
+            out: String::with_capacity(4096),
+            indent: 0,
+            errors: Vec::new(),
+            user_fns: HashSet::new(),
             scope_stack: Vec::new(),
             source: None,
         }
@@ -362,7 +362,9 @@ impl Transpiler {
 
     // ---- 출력 헬퍼 ----
 
-    fn pad(&self) -> String { "    ".repeat(self.indent) }
+    fn pad(&self) -> String {
+        "    ".repeat(self.indent)
+    }
 
     fn push_line(&mut self, s: &str) {
         let pad = self.pad();
@@ -371,7 +373,9 @@ impl Transpiler {
         self.out.push('\n');
     }
 
-    fn push_raw(&mut self, s: &str) { self.out.push_str(s); }
+    fn push_raw(&mut self, s: &str) {
+        self.out.push_str(s);
+    }
 
     fn err(&mut self, msg: impl Into<String>, span: Span) {
         self.errors.push(TranspileError::new(msg, span));
@@ -379,13 +383,19 @@ impl Transpiler {
 
     // ---- 스코프 관리 ----
 
-    fn enter_scope(&mut self) { self.scope_stack.push(HashSet::new()); }
-    fn leave_scope(&mut self) { self.scope_stack.pop(); }
+    fn enter_scope(&mut self) {
+        self.scope_stack.push(HashSet::new());
+    }
+    fn leave_scope(&mut self) {
+        self.scope_stack.pop();
+    }
 
     /// 현재 스코프에서 이름이 이미 선언됐으면 false, 처음이면 true + 등록
     fn try_declare(&mut self, name: &str) -> bool {
         if let Some(top) = self.scope_stack.last_mut() {
-            if top.contains(name) { return false; }
+            if top.contains(name) {
+                return false;
+            }
             top.insert(name.to_string());
         }
         true
@@ -418,14 +428,12 @@ impl Transpiler {
             })
             .collect();
 
-        if fns.is_empty() { return; }
+        if fns.is_empty() {
+            return;
+        }
         self.push_raw("/* 함수 전방 선언 */\n");
         for (name, params) in &fns {
-            let param_str = params
-                .iter()
-                .map(|p| format!("BV b_{p}"))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let param_str = params.iter().map(|p| format!("BV b_{p}")).collect::<Vec<_>>().join(", ");
             let param_str = if param_str.is_empty() { "void".to_string() } else { param_str };
             self.push_line(&format!("static BV b_{name}({param_str});"));
         }
@@ -453,18 +461,16 @@ impl Transpiler {
     }
 
     fn emit_fn_def(&mut self, name: &str, params: &[String], body: &Block) {
-        let param_str = params
-            .iter()
-            .map(|p| format!("BV b_{p}"))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let param_str = params.iter().map(|p| format!("BV b_{p}")).collect::<Vec<_>>().join(", ");
         let param_str = if param_str.is_empty() { "void".to_string() } else { param_str };
         self.push_line(&format!("static BV b_{name}({param_str}) {{"));
         self.indent += 1;
         self.enter_scope();
         // 파라미터를 현재 스코프에 등록 (let 으로 재선언되지 않도록)
         if let Some(top) = self.scope_stack.last_mut() {
-            for p in params { top.insert(p.clone()); }
+            for p in params {
+                top.insert(p.clone());
+            }
         }
         self.emit_stmts(&body.stmts);
         // 암묵적 nil 반환
@@ -518,7 +524,9 @@ impl Transpiler {
                             ExprKind::Ident(name) => {
                                 self.push_line(&format!("b_{name} = {val_e};"));
                             }
-                            _ => { self.err("AOT: 지원하지 않는 대입 대상", sp); }
+                            _ => {
+                                self.err("AOT: 지원하지 않는 대입 대상", sp);
+                            }
                         }
                     }
                     // print() 등 내장 함수 호출 → 문 레벨에서 직접 emit
@@ -538,10 +546,7 @@ impl Transpiler {
             }
 
             StmtKind::Return(val) => {
-                let v = val
-                    .as_ref()
-                    .map(|e| self.emit_expr(e))
-                    .unwrap_or_else(|| "BNIL".to_string());
+                let v = val.as_ref().map(|e| self.emit_expr(e)).unwrap_or_else(|| "BNIL".to_string());
                 self.push_line(&format!("return {v};"));
             }
 
@@ -585,8 +590,12 @@ impl Transpiler {
                 self.push_line("}");
             }
 
-            StmtKind::Break    => { self.push_line("break;"); }
-            StmtKind::Continue => { self.push_line("continue;"); }
+            StmtKind::Break => {
+                self.push_line("break;");
+            }
+            StmtKind::Continue => {
+                self.push_line("continue;");
+            }
 
             StmtKind::For { .. } => {
                 self.err("for-in AOT 미지원 (while + 인덱스 변수 사용 권장)", sp);
@@ -643,13 +652,28 @@ impl Transpiler {
     fn emit_expr(&mut self, expr: &Expr) -> String {
         let sp = expr.span;
         match &expr.kind {
-            ExprKind::Int(n)    => format!("BINT({n})"),
+            ExprKind::Int(n) => format!("BINT({n})"),
             // 지수 표기({:e})로 써야 C가 항상 double 리터럴로 읽는다 ("1e21"; 이전엔 정수 상수로 넘침)
             ExprKind::Float(n) if n.is_finite() => format!("BFLT({n:e})"),
-            ExprKind::Float(n) => format!("BFLT({})", if n.is_nan() { "NAN" } else if *n > 0.0 { "INFINITY" } else { "-INFINITY" }),
-            ExprKind::Bool(b)   => if *b { "BBOOL(1)".into() } else { "BBOOL(0)".into() },
-            ExprKind::Nil       => "BNIL".into(),
-            ExprKind::Str(s)    => format!("BSTR({})", c_str_literal(s)),
+            ExprKind::Float(n) => format!(
+                "BFLT({})",
+                if n.is_nan() {
+                    "NAN"
+                } else if *n > 0.0 {
+                    "INFINITY"
+                } else {
+                    "-INFINITY"
+                }
+            ),
+            ExprKind::Bool(b) => {
+                if *b {
+                    "BBOOL(1)".into()
+                } else {
+                    "BBOOL(0)".into()
+                }
+            }
+            ExprKind::Nil => "BNIL".into(),
+            ExprKind::Str(s) => format!("BSTR({})", c_str_literal(s)),
 
             ExprKind::Ident(name) => format!("b_{name}"),
 
@@ -671,14 +695,14 @@ impl Transpiler {
                     BinaryOp::Mul => Self::at(sp, &lr, "bv_mul(_t0,_t1)"),
                     BinaryOp::Div => Self::at(sp, &lr, "bv_div(_t0,_t1)"),
                     BinaryOp::Mod => Self::at(sp, &lr, "bv_mod(_t0,_t1)"),
-                    BinaryOp::Eq  => format!("BBOOL(bv_eq({l},{r}))"),
-                    BinaryOp::Ne  => format!("BBOOL(!bv_eq({l},{r}))"),
-                    BinaryOp::Lt  => Self::at(sp, &lr, "BBOOL(bv_lt(_t0,_t1))"),
-                    BinaryOp::Le  => Self::at(sp, &lr, "BBOOL(bv_le(_t0,_t1))"),
-                    BinaryOp::Gt  => Self::at(sp, &lr, "BBOOL(bv_gt(_t0,_t1))"),
-                    BinaryOp::Ge  => Self::at(sp, &lr, "BBOOL(bv_ge(_t0,_t1))"),
+                    BinaryOp::Eq => format!("BBOOL(bv_eq({l},{r}))"),
+                    BinaryOp::Ne => format!("BBOOL(!bv_eq({l},{r}))"),
+                    BinaryOp::Lt => Self::at(sp, &lr, "BBOOL(bv_lt(_t0,_t1))"),
+                    BinaryOp::Le => Self::at(sp, &lr, "BBOOL(bv_le(_t0,_t1))"),
+                    BinaryOp::Gt => Self::at(sp, &lr, "BBOOL(bv_gt(_t0,_t1))"),
+                    BinaryOp::Ge => Self::at(sp, &lr, "BBOOL(bv_ge(_t0,_t1))"),
                     BinaryOp::And => format!("bv_and_v({l},{r})"),
-                    BinaryOp::Or  => format!("bv_or_v({l},{r})"),
+                    BinaryOp::Or => format!("bv_or_v({l},{r})"),
                     BinaryOp::In | BinaryOp::NotIn => {
                         self.err("AOT: in / not in 연산자 미지원", sp);
                         "BNIL".into()
@@ -689,8 +713,10 @@ impl Transpiler {
             ExprKind::CompoundAssign { op, target, value } => {
                 let val_e = self.emit_expr(value);
                 let f = match op {
-                    BinaryOp::Add => "bv_add", BinaryOp::Sub => "bv_sub",
-                    BinaryOp::Mul => "bv_mul", BinaryOp::Div => "bv_div",
+                    BinaryOp::Add => "bv_add",
+                    BinaryOp::Sub => "bv_sub",
+                    BinaryOp::Mul => "bv_mul",
+                    BinaryOp::Div => "bv_div",
                     BinaryOp::Mod => "bv_mod",
                     _ => {
                         self.err("AOT: 지원하지 않는 복합 대입", sp);
@@ -724,9 +750,7 @@ impl Transpiler {
                 "BNIL".into()
             }
 
-            ExprKind::Call { callee, args } => {
-                self.emit_call(callee, args, sp)
-            }
+            ExprKind::Call { callee, args } => self.emit_call(callee, args, sp),
 
             ExprKind::Assign { target, value } => {
                 // 식으로서의 대입 (a = b) — 값을 반환
@@ -790,25 +814,25 @@ impl Transpiler {
                         return format!("({{ BV __pa[] = {{{arr}}}; bv_print_n(__pa, {}); BNIL; }})", arg_exprs.len());
                     }
                 }
-                "str"   => return format!("bv_str_cast({})", a0()),
-                "bool"  => return format!("bv_bool_cast({})", a0()),
-                "int"   => return Self::at(sp, &[a0()], "bv_int_cast(_t0)"),
+                "str" => return format!("bv_str_cast({})", a0()),
+                "bool" => return format!("bv_bool_cast({})", a0()),
+                "int" => return Self::at(sp, &[a0()], "bv_int_cast(_t0)"),
                 "float" => return Self::at(sp, &[a0()], "bv_float_cast(_t0)"),
-                "len"   => return Self::at(sp, &[a0()], "bv_len_f(_t0)"),
-                "abs"   => return Self::at(sp, &[a0()], "bv_abs_f(_t0)"),
-                "sqrt"  => return Self::at(sp, &[a0()], "bv_sqrt_f(_t0)"),
+                "len" => return Self::at(sp, &[a0()], "bv_len_f(_t0)"),
+                "abs" => return Self::at(sp, &[a0()], "bv_abs_f(_t0)"),
+                "sqrt" => return Self::at(sp, &[a0()], "bv_sqrt_f(_t0)"),
                 "floor" => return Self::at(sp, &[a0()], "bv_floor_f(_t0)"),
-                "ceil"  => return Self::at(sp, &[a0()], "bv_ceil_f(_t0)"),
+                "ceil" => return Self::at(sp, &[a0()], "bv_ceil_f(_t0)"),
                 "round" => return Self::at(sp, &[a0()], "bv_round_f(_t0)"),
-                "pow"   => return Self::at(sp, &[a0(), a1()], "bv_pow_f(_t0,_t1)"),
+                "pow" => return Self::at(sp, &[a0(), a1()], "bv_pow_f(_t0,_t1)"),
                 "min" | "max" if arg_exprs.len() != 2 => {
                     self.err("AOT: min/max는 인자 2개만 지원 (리스트 인자 미지원)", sp);
                     return "BNIL".into();
                 }
-                "min"   => return Self::at(sp, &[a0(), a1()], "bv_min_f(_t0,_t1)"),
-                "max"   => return Self::at(sp, &[a0(), a1()], "bv_max_f(_t0,_t1)"),
+                "min" => return Self::at(sp, &[a0(), a1()], "bv_min_f(_t0,_t1)"),
+                "max" => return Self::at(sp, &[a0(), a1()], "bv_max_f(_t0,_t1)"),
                 "exit" if arg_exprs.is_empty() => return "((void)exit(0), BNIL)".into(),
-                "exit"  => return Self::at(sp, &[a0()], "bv_exit_f(_t0), BNIL"),
+                "exit" => return Self::at(sp, &[a0()], "bv_exit_f(_t0), BNIL"),
                 "assert" => {
                     // VM과 같은 메시지·위치: "[줄:열] 런타임 오류: assertion 실패[: <메시지>]"
                     let (has, msg) = if arg_exprs.len() >= 2 { ("1", a1()) } else { ("0", "BNIL".to_string()) };
@@ -910,7 +934,7 @@ fn c_str_literal(s: &str) -> String {
     out.push('"');
     for ch in s.chars() {
         match ch {
-            '"'  => out.push_str("\\\""),
+            '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
@@ -918,7 +942,7 @@ fn c_str_literal(s: &str) -> String {
             c if (c as u32) < 32 => {
                 let _ = write!(out, "\\x{:02x}", c as u32);
             }
-            c    => out.push(c),
+            c => out.push(c),
         }
     }
     out.push('"');

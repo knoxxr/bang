@@ -31,9 +31,7 @@ fn expect_error(source: &str, msg_contains: &str) {
     let found = r.errors.iter().any(|e| e.message.contains(msg_contains));
     if !found {
         let got: Vec<_> = r.errors.iter().map(|e| &e.message).collect();
-        panic!(
-            "'{msg_contains}' 를 포함하는 오류를 기대했으나 없음.\n실제 오류: {got:?}"
-        );
+        panic!("'{msg_contains}' 를 포함하는 오류를 기대했으나 없음.\n실제 오류: {got:?}");
     }
 }
 
@@ -43,16 +41,13 @@ fn expect_warning(source: &str, msg_contains: &str) {
     let found = r.warnings.iter().any(|w| w.message.contains(msg_contains));
     if !found {
         let got: Vec<_> = r.warnings.iter().map(|w| &w.message).collect();
-        panic!(
-            "'{msg_contains}' 를 포함하는 경고를 기대했으나 없음.\n실제 경고: {got:?}"
-        );
+        panic!("'{msg_contains}' 를 포함하는 경고를 기대했으나 없음.\n실제 경고: {got:?}");
     }
 }
 
 fn resolve_file(name: &str) -> ResolveResult {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(name);
-    let source = fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{name}: 파일 읽기 실패: {e}"));
+    let source = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: 파일 읽기 실패: {e}"));
     resolve_source(&source)
 }
 
@@ -88,9 +83,7 @@ fn test_function_recursion() {
 
 #[test]
 fn test_closure_captures() {
-    expect_ok(
-        "fn make(n) {\n    return fn(x) { return x + n }\n}\nlet add5 = make(5)\nprint(add5(3))",
-    );
+    expect_ok("fn make(n) {\n    return fn(x) { return x + n }\n}\nlet add5 = make(5)\nprint(add5(3))");
 }
 
 #[test]
@@ -140,18 +133,12 @@ fn test_non_function_literal_call() {
 
 #[test]
 fn test_arity_mismatch_too_many() {
-    expect_error(
-        "fn add(a, b) { return a + b }\nadd(1, 2, 3)",
-        "인자 수 불일치",
-    );
+    expect_error("fn add(a, b) { return a + b }\nadd(1, 2, 3)", "인자 수 불일치");
 }
 
 #[test]
 fn test_arity_mismatch_too_few() {
-    expect_error(
-        "fn add(a, b) { return a + b }\nadd(1)",
-        "인자 수 불일치",
-    );
+    expect_error("fn add(a, b) { return a + b }\nadd(1)", "인자 수 불일치");
 }
 
 #[test]
@@ -162,10 +149,7 @@ fn test_arity_correct() {
 #[test]
 fn test_spawn_direct_assign_outer() {
     // spawn 직계 식에서 바깥 변수에 대입 → 오류
-    expect_error(
-        "let x = 0\nlet _ = spawn (x = 1)\n",
-        "spawn 식 안에서 바깥 변수",
-    );
+    expect_error("let x = 0\nlet _ = spawn (x = 1)\n", "spawn 식 안에서 바깥 변수");
 }
 
 #[test]
@@ -186,18 +170,12 @@ fn test_spawn_inner_assign_ok() {
 
 #[test]
 fn test_unreachable_after_return() {
-    expect_warning(
-        "fn f() {\n    return 1\n    print(\"dead\")\n}\nf()",
-        "도달 불가",
-    );
+    expect_warning("fn f() {\n    return 1\n    print(\"dead\")\n}\nf()", "도달 불가");
 }
 
 #[test]
 fn test_unused_variable() {
-    expect_warning(
-        "fn f() {\n    let unused = 42\n    return 0\n}\nf()",
-        "사용되지 않은 변수: 'unused'",
-    );
+    expect_warning("fn f() {\n    let unused = 42\n    return 0\n}\nf()", "사용되지 않은 변수: 'unused'");
 }
 
 #[test]
@@ -313,7 +291,8 @@ fn test_forward_function_reference() {
 
 #[test]
 fn test_mutual_recursion_top_level() {
-    expect_ok("\
+    expect_ok(
+        "\
 fn is_even(n) {
     if n == 0 { return true }
     return is_odd(n - 1)
@@ -323,7 +302,8 @@ fn is_odd(n) {
     return is_even(n - 1)
 }
 print(is_even(10))
-");
+",
+    );
 }
 
 #[test]

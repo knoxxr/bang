@@ -148,38 +148,22 @@ const GOLDEN: &[(usize, &str, Option<usize>)] = &[
 
 #[test]
 fn builtin_count_matches_golden() {
-    assert_eq!(
-        builtin_count(),
-        GOLDEN.len(),
-        "빌트인 개수 변경 — 끝에만 추가했다면 GOLDEN에도 추가"
-    );
+    assert_eq!(builtin_count(), GOLDEN.len(), "빌트인 개수 변경 — 끝에만 추가했다면 GOLDEN에도 추가");
 }
 
 #[test]
 fn builtin_names_and_indices_unchanged() {
     for &(idx, name, _) in GOLDEN {
         assert_eq!(builtin_name(idx), Some(name), "VM 번호 {idx}의 이름이 바뀜");
-        assert_eq!(
-            builtin_resolver_name(idx),
-            Some(name),
-            "resolver 번호 {idx}의 이름이 바뀜"
-        );
-        assert_eq!(
-            builtin_index(name),
-            Some(idx),
-            "이름 '{name}'의 번호가 바뀜"
-        );
+        assert_eq!(builtin_resolver_name(idx), Some(name), "resolver 번호 {idx}의 이름이 바뀜");
+        assert_eq!(builtin_index(name), Some(idx), "이름 '{name}'의 번호가 바뀜");
     }
 }
 
 #[test]
 fn builtin_arities_unchanged() {
     for &(idx, name, arity) in GOLDEN {
-        assert_eq!(
-            builtin_arity(idx),
-            Some(arity),
-            "'{name}'({idx})의 인자 수가 바뀜"
-        );
+        assert_eq!(builtin_arity(idx), Some(arity), "'{name}'({idx})의 인자 수가 바뀜");
     }
 }
 
@@ -196,13 +180,9 @@ fn builtin_names_are_unique() {
 #[test]
 fn builtin_behavior_snapshot_unchanged() {
     use std::process::Command;
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
     let script = root.join("builtins_snapshot.bang");
-    let expected = std::fs::read_to_string(root.join("builtins_snapshot.expected"))
-        .unwrap()
-        .replace("\r\n", "\n");
+    let expected = std::fs::read_to_string(root.join("builtins_snapshot.expected")).unwrap().replace("\r\n", "\n");
     let dir = std::env::temp_dir().join(format!("bang_snapshot_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -213,11 +193,7 @@ fn builtin_behavior_snapshot_unchanged() {
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(
-        out.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let actual = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     let (a, e): (Vec<_>, Vec<_>) = (actual.lines().collect(), expected.lines().collect());
     for (i, (al, el)) in a.iter().zip(e.iter()).enumerate() {

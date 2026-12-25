@@ -35,11 +35,7 @@ fn compile_and_run(src: &str, tag: &str) -> Option<String> {
     let c_path = bin_path.with_extension("c");
     fs::write(&c_path, &c_code).expect("C 소스 쓰기 실패");
 
-    let status = Command::new("cc")
-        .args(["-O2", "-lm", "-o"])
-        .arg(&bin_path)
-        .arg(&c_path)
-        .status();
+    let status = Command::new("cc").args(["-O2", "-lm", "-o"]).arg(&bin_path).arg(&c_path).status();
 
     let status = match status {
         Ok(s) => s,
@@ -51,20 +47,13 @@ fn compile_and_run(src: &str, tag: &str) -> Option<String> {
             return None;
         }
     };
-    assert!(
-        status.success(),
-        "cc 컴파일 실패 — 생성된 C가 유효하지 않음:\n{c_code}"
-    );
+    assert!(status.success(), "cc 컴파일 실패 — 생성된 C가 유효하지 않음:\n{c_code}");
 
     let output = Command::new(&bin_path).output().expect("실행 실패");
     let _ = fs::remove_file(&c_path);
     let _ = fs::remove_file(&bin_path);
 
-    assert!(
-        output.status.success(),
-        "네이티브 바이너리 비정상 종료: {:?}",
-        output.status.code()
-    );
+    assert!(output.status.success(), "네이티브 바이너리 비정상 종료: {:?}", output.status.code());
     // Windows C 런타임은 텍스트 모드 stdout에서 \n을 \r\n으로 출력 → 비교 전 정규화
     let s = String::from_utf8(output.stdout).expect("stdout가 UTF-8이 아님");
     Some(s.replace("\r\n", "\n"))
@@ -149,7 +138,9 @@ fn runtime_error_block(stderr: &str) -> String {
     match stderr.find("런타임 오류") {
         Some(p) => {
             let start = stderr[..p].rfind('\n').map(|i| i + 1).unwrap_or(0);
-            stderr[start..].trim_end().to_string()
+            // 호출 경로는 VM에만 있다 (AOT는 메시지·위치·소스 줄까지만 같음 — SPEC 1장)
+            let block = &stderr[start..];
+            block.split("\n호출 경로").next().unwrap_or(block).trim_end().to_string()
         }
         None => String::new(),
     }
