@@ -65,3 +65,21 @@ print(format("{:>6.2f}|{:,}|{}", 3.14159, 1234567, [1]))
 print(path_basename("a/b.tar.gz"), path_ext("a/b.tar.gz"), path_dirname("x") == "")
 print(csv_parse("a,\"b,c\"\n1,2\n"), csv_stringify([["x", "y,z"], [1, nil]]))
 print(idiv(7, 2), idiv(-7, 2), idiv(7.5, 2), 7 / 2, 8 / 2)
+// 타입 (Phase 68)
+type Snap = {id: int, tag?: "a" | "b"}
+print(json_stringify(schema(Snap)), validate(Snap, {id: 1}))
+try { validate(Snap, {id: 1, tag: "c"}) } catch e { print(e.kind, e.message) }
+fn snap(x: int, y = 2) -> Snap { return {id: x} }
+print(json_stringify(fn_info(snap)))
+// 표준 라이브러리 확장 (Phase 70)
+print(regex_groups_all("a1 b2", "(\\w)(\\d)"), regex_split("a, b", ",\\s*"), regex_escape("a.b"))
+print(hash("sha1", "abc").bytes_to_hex(), hmac("md5", "k", "v").bytes_to_hex())
+print(base64_encode("hi?"), base64_decode("aGk_").bytes_to_str(), url_encode("a b"), url_decode("a%20b"))
+print(json_stringify(url_parse("http://h/p?q=1")), len(random_bytes(4)), len(uuid()))
+print(parse_time("2026-12-25T00:00:00Z"), format_time(0, "%H:%M", "+09:00"), {a: 1, b: 2}.omit("a"))
+// Phase 72
+print(capture(() => print("모음")), is_main())
+// Phase 73
+try { asset("없음.txt") } catch e { print(e.kind) }
+// Phase 75
+print(split("a=b=c", "=", 1), split(bytes_from_str("a,b"), ","), password_verify("비밀", password_hash("비밀", 1000)))

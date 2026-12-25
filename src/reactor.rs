@@ -14,21 +14,32 @@
 // polling은 oneshot 의미라, 이벤트가 한 번 발생하면 다시 받으려면 modify로 재무장한다.
 
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 use polling::{AsRawSource, AsSource, Event, Events, Poller};
 
 pub struct Reactor {
-    poller: Poller,
+    poller: Arc<Waker>,
     events: Events,
+}
+
+/// 기다리는 리액터를 깨우는 손잡이.
+pub struct Waker(Poller);
+
+impl crate::task::Poke for Waker {
+    fn poke(&self) {
+        let _ = self.0.notify();
+    }
 }
 
 impl Reactor {
     pub fn new() -> io::Result<Self> {
-        Ok(Self {
-            poller: Poller::new()?,
-            events: Events::new(),
-        })
+        Ok(Self { poller: Arc::new(Waker(Poller::new()?)), events: Events::new() })
+    }
+
+    pub fn waker(&self) -> Arc<Waker> {
+        self.poller.clone()
     }
 
     /// 소스를 readable 관심으로 등록한다. key로 이벤트를 식별한다.
@@ -37,24 +48,24 @@ impl Reactor {
     /// 소스(fd/socket)는 deregister 하거나 리액터가 살아있는 동안 유효해야 한다.
     pub fn add_readable<S: AsRawSource>(&self, source: S, key: usize) -> io::Result<()> {
         // SAFETY: 호출자가 소스를 등록 해제 전까지 살려둔다(상위 계층 계약).
-        unsafe { self.poller.add(source, Event::readable(key)) }
+        unsafe { self.poller.0.add(source, Event::readable(key)) }
     }
 
     /// oneshot 이벤트 재무장 (다음 readiness를 다시 받기 위해).
     pub fn modify_readable<S: AsSource>(&self, source: S, key: usize) -> io::Result<()> {
-        self.poller.modify(source, Event::readable(key))
+        self.poller.0.modify(source, Event::readable(key))
     }
 
     /// 관심 등록 해제.
     pub fn deregister<S: AsSource>(&self, source: S) -> io::Result<()> {
-        self.poller.delete(source)
+        self.poller.0.delete(source)
     }
 
     /// readiness를 기다려 준비된 key 목록을 반환한다. timeout=None이면 무한 대기.
     /// 깨어났지만 이벤트가 없으면(타임아웃) 빈 벡터.
     pub fn wait(&mut self, timeout: Option<Duration>) -> io::Result<Vec<usize>> {
         self.events.clear();
-        self.poller.wait(&mut self.events, timeout)?;
+        self.poller.0.wait(&mut self.events, timeout)?;
         Ok(self.events.iter().map(|e| e.key).collect())
     }
 }

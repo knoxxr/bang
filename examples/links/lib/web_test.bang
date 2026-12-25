@@ -1,0 +1,58 @@
+let http = import("std/http")
+let checker = import("checker.bang")
+let store = import("store.bang")
+let web = import("web.bang")
+
+let PASSWORD = password_hash("비밀", 1000)
+
+// 로그인한 상태로 서버를 시험한다: test(주소, 쿠키 헤더)
+fn _with_app(test) {
+    let app = web.app(store.open(":memory:"), "admin", PASSWORD, "시험용 비밀 — 16글자 이상")
+    return http.with_server(app, fn(url) {
+        let r = http_post(url + "/login", url_encode({user: "admin", password: "비밀"}), {}, {redirects: 0})
+        assert_eq(r.status, 303)
+        test(url, {Cookie: r.headers["set-cookie"].split(";")[0]})
+    })
+}
+
+fn test_login_is_required() {
+    _with_app(fn(url, _me) {
+        assert_eq(http_get(url + "/api/links").status, 401)
+        assert_eq(http_get(url + "/api/links", {Cookie: "session=admin.x"}).status, 401)
+        assert(http_get(url + "/").url.ends_with("/login"))
+        let wrong = http_post(url + "/login", "user=admin&password=x", {}, {redirects: 0})
+        assert_eq(wrong.headers.location, "/login")
+    })
+}
+
+fn test_api() {
+    _with_app(fn(url, me) {
+        let made = http_post(url + "/api/links", {url: "https://a.example/", tags: ["가"]}, me)
+        assert_eq(made.status, 201)
+        assert_eq(json_parse(http_get(url + "/api/links?tag=" + url_encode("가"), me).body).map(l => l.title), ["a.example"])
+        assert_eq(http_post(url + "/api/links", {url: "주소 아님"}, me).status, 400)
+        assert_eq(http_post(url + "/api/links", {uri: "https://a.example/"}, me).status, 400)
+        assert_eq(http_request("DELETE", url + "/api/links/1", nil, me).status, 204)
+        assert_eq(http_request("DELETE", url + "/api/links/1", nil, me).status, 404)
+    })
+}
+
+fn test_page_escapes_what_people_type() {
+    _with_app(fn(url, me) {
+        http_post(url + "/add", url_encode({url: "https://a.example/?<script>", tags: "하나, 둘,"}), me)
+        let page = http_get(url + "/", me).body
+        assert(page.contains("https://a.example/?&lt;script&gt;"))
+        assert(not page.contains("?<script>"))
+        assert_eq(len(regex_find_all(page, "class=tag")), 2)
+    })
+}
+
+fn test_checker_reports_every_link() {
+    let site = http.router({"GET /ok": _ => "네", "GET /old": _ => http.redirect("/ok")})
+    http.with_server(site, fn(url) {
+        let links = ["/ok", "/old", "/gone"].map(p => {url: url + p}) + [{url: "http://127.0.0.1:1/"}]
+        let got = {}
+        checker.check_all(links, fn(link, status) { got[link.url.replace(url, "")] = status })
+        assert_eq(got, {"/ok": 200, "/old": 200, "/gone": 404, "http://127.0.0.1:1/": 0})
+    })
+}

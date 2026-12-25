@@ -56,10 +56,7 @@ fn test_bytes_basic_ops() {
          print(bytes_to_hex(h + h))\n\
          print(h)",
     );
-    assert_eq!(
-        out,
-        "6 Bytes\n104 111\n68c3a9\nhéllo\ntrue false\n00ff1000ff10\n<bytes 3: 00ff10>\n"
-    );
+    assert_eq!(out, "6 Bytes\n104 111\n68c3a9\nhéllo\ntrue false\n00ff1000ff10\n<bytes 3: 00ff10>\n");
 }
 
 #[test]
@@ -81,10 +78,7 @@ fn test_bytes_errors_are_catchable() {
          try { bytes_to_hex(\"s\") } catch e { print(\"type\") }\n\
          try { write_file(\"x\", 1) } catch e { print(\"write-type\") }",
     );
-    assert_eq!(
-        out,
-        "utf8\nodd\nnonhex\nimmutable\nrange\njson\ntype\nwrite-type\n"
-    );
+    assert_eq!(out, "utf8\nodd\nnonhex\nimmutable\nrange\njson\ntype\nwrite-type\n");
 }
 
 /// 값 의미론: 재바인딩·연결이 이전 바인딩에 영향을 주지 않는다.
@@ -134,19 +128,14 @@ fn test_bytes_file_roundtrip_all_values() {
 
 #[test]
 fn test_file_read_bytes_missing_errors() {
-    let out =
-        run_ok("try { file_read_bytes(\"/no/such/file/xyz.bin\") } catch e { print(\"missing\") }");
+    let out = run_ok("try { file_read_bytes(\"/no/such/file/xyz.bin\") } catch e { print(\"missing\") }");
     assert_eq!(out, "missing\n");
 }
 
 /// 소켓으로 비-UTF-8 바이트를 보내고 그대로 되돌려 받는다 (bang 서버 ↔ bang 클라이언트).
 #[test]
 fn test_bytes_socket_echo() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let out = run_ok(&format!(
         "let srv = tcp_listen(\"127.0.0.1:{port}\")\n\
          fn serve() {{\n\

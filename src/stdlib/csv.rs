@@ -64,25 +64,15 @@ pub(crate) fn parse_csv(text: &str) -> Result<Vec<Vec<String>>, String> {
 }
 
 /// 130: csv_parse(text) → [[str, ...], ...]
-pub(crate) fn b_csv_parse(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("csv_parse", &args, 1, span)?;
+pub(crate) fn b_csv_parse(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
     let text = str_arg("csv_parse", &args[0], span)?;
-    let rows = parse_csv(&text).map_err(|m| RuntimeError::new(format!("csv_parse(): {m}"), span))?;
-    Ok(VmValue::List(Arc::new(
-        rows.into_iter()
-            .map(|r| VmValue::List(Arc::new(r.into_iter().map(VmValue::Str).collect())))
-            .collect(),
-    )))
+    let rows = parse_csv(text).map_err(|m| RuntimeError::new(format!("csv_parse(): {m}"), span))?;
+    Ok(VmValue::list(rows.into_iter().map(|r| VmValue::list(r.into_iter().map(VmValue::str).collect())).collect()))
 }
 
 fn csv_field(v: &VmValue) -> String {
     let s = match v {
-        VmValue::Str(s) => s.clone(),
+        VmValue::Str(s) => s.as_str().to_string(),
         VmValue::Nil => String::new(),
         other => other.to_string(),
     };
@@ -94,14 +84,8 @@ fn csv_field(v: &VmValue) -> String {
 }
 
 /// 131: csv_stringify(rows) → CSV 텍스트 (행마다 \n, 필요한 필드만 따옴표, nil은 빈 칸)
-pub(crate) fn b_csv_stringify(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("csv_stringify", &args, 1, span)?;
-    let rows = list_arg("csv_stringify", &args[0], span)?;
+pub(crate) fn b_csv_stringify(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    let rows = list_ref("csv_stringify", &args[0], span)?;
     let mut out = String::new();
     for (i, row) in rows.iter().enumerate() {
         let row = deep_resolve(row.clone(), span)?;
@@ -110,13 +94,13 @@ pub(crate) fn b_csv_stringify(
                 format!("csv_stringify(): {}번째 행이 List가 아님 ({})", i + 1, row.type_name()),
                 span,
             )
-            .with_kind(crate::runtime::kind::ARGUMENT));
+            .with_kind(kind::ARGUMENT));
         };
         let line: Vec<String> = cells.iter().map(csv_field).collect();
         out.push_str(&line.join(","));
         out.push('\n');
     }
-    Ok(VmValue::Str(out))
+    Ok(VmValue::str(out))
 }
 
 #[cfg(test)]

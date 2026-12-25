@@ -57,7 +57,8 @@ fn messages_api(c: &mut TcpStream, head: &str, body: &str) {
         return;
     }
     if body.contains("\"stream\":true") {
-        let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
+        let _ =
+            c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
         chunk(c, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\"}}\n\n");
         chunk(c, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n");
         chunk(c, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\"}}\n\n");
@@ -82,7 +83,10 @@ fn messages_api(c: &mut TcpStream, head: &str, body: &str) {
     let b = format!(
         r#"{{"id":"msg_x","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{{"type":"thinking","thinking":"","signature":"s"}},{{"type":"text","text":" {answer} "}}],"stop_reason":"end_turn","usage":{{"input_tokens":5,"output_tokens":3}}}}"#
     );
-    let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", b.len()).as_bytes());
+    let _ = c.write_all(
+        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", b.len())
+            .as_bytes(),
+    );
 }
 
 fn serve(mut c: TcpStream) {
@@ -108,11 +112,16 @@ fn serve(mut c: TcpStream) {
         "/tricky" => {
             // 데이터 안에 "0\r\n\r\n"이 들어 있다 — 이전 구현은 여기서 끝으로 오판했다
             let data = "x0\r\n\r\nafter";
-            let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{data}\r\n0\r\n\r\n", data.len()).as_bytes());
+            let _ = c.write_all(
+                format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{data}\r\n0\r\n\r\n", data.len())
+                    .as_bytes(),
+            );
         }
         "/err" => {
             let b = r#"{"error": "rate limited"}"#;
-            let _ = c.write_all(format!("HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\n\r\n{b}", b.len()).as_bytes());
+            let _ = c.write_all(
+                format!("HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\n\r\n{b}", b.len()).as_bytes(),
+            );
         }
         _ => {
             let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
@@ -143,30 +152,44 @@ fn run(src: &str, envs: &[(&str, String)]) -> (bool, String, String) {
     }
     let out = cmd.output().expect("실행 실패");
     let _ = fs::remove_file(&path);
-    (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
 }
 
 #[test]
 fn test_http_timeout_option() {
     let port = start_server();
-    let (ok, out, err) = run(&format!(r#"
+    let (ok, out, err) = run(
+        &format!(
+            r#"
 let u = "http://127.0.0.1:{port}/slow"
-try {{ http_request("GET", u, nil, nil, {{"timeout_ms": 300}}) }} catch e {{ print(e.kind, ends_with(e.message, "응답 대기 시간 초과 (300ms — 옵션 timeout_ms로 늘릴 수 있음)")) }}
+try {{ http_request("GET", u, nil, nil, {{"timeout_ms": 300}}) }} catch e {{ print(e.kind, ends_with(e.message, "대기 시간 초과 (300ms, 옵션 timeout_ms로 늘릴 수 있음)")) }}
 print(http_request("GET", u, nil, nil, {{"timeout_ms": 5000}}).body)
 print(http_request("GET", u, nil, nil, {{"timeout_ms": 0}}).body)
 print(http_get(u).body)
-"#), &[]);
+"#
+        ),
+        &[],
+    );
     assert!(ok, "{err}");
-    assert_eq!(out, "io true\nslow\nslow\nslow\n");
+    assert_eq!(out, "timeout true\nslow\nslow\nslow\n");
 }
 
 #[test]
 fn test_http_truncated_body_is_error_and_chunk_data_safe() {
     let port = start_server();
-    let (ok, out, err) = run(&format!(r#"
+    let (ok, out, err) = run(
+        &format!(
+            r#"
 try {{ print(http_get("http://127.0.0.1:{port}/cut").body) }} catch e {{ print(e.kind, ends_with(e.message, "응답 본문이 끝나기 전에 연결이 끊김")) }}
 print(json_stringify(http_get("http://127.0.0.1:{port}/tricky").body))
-"#), &[]);
+"#
+        ),
+        &[],
+    );
     assert!(ok, "{err}");
     // 이전: 잘린 본문 "short"를 조용히 돌려줌 / "x0" 뒤를 잘라 먹음
     assert_eq!(out, "io true\n\"x0\\r\\n\\r\\nafter\"\n");
@@ -175,7 +198,9 @@ print(json_stringify(http_get("http://127.0.0.1:{port}/tricky").body))
 #[test]
 fn test_http_on_line_streams_incrementally() {
     let port = start_server();
-    let (ok, out, err) = run(&format!(r#"
+    let (ok, out, err) = run(
+        &format!(
+            r#"
 let start = now_ms()
 let seen = []
 let r = http_request("GET", "http://127.0.0.1:{port}/lines", nil, nil, {{"on_line": fn(line) {{
@@ -184,7 +209,10 @@ let r = http_request("GET", "http://127.0.0.1:{port}/lines", nil, nil, {{"on_lin
 print(r.status, r.body)
 print(seen.map(fn(p) {{ return p[0] }}))
 print(seen[0][1] < 300, seen[-1][1] >= 400)
-"#), &[]);
+"#
+        ),
+        &[],
+    );
     assert!(ok, "{err}");
     // 첫 줄은 응답 전체(약 500ms)를 기다리지 않고 바로 도착한다. 끝의 줄바꿈 없는 조각도 마지막 줄로 넘어온다.
     assert_eq!(out, "200 nil\n[line 0, line 1, line 2, line 3, line 4, no newline at end]\ntrue true\n");
@@ -193,7 +221,9 @@ print(seen[0][1] < 300, seen[-1][1] >= 400)
 #[test]
 fn test_http_on_line_stop_throw_and_error_status() {
     let port = start_server();
-    let (ok, out, err) = run(&format!(r#"
+    let (ok, out, err) = run(
+        &format!(
+            r#"
 let base = "http://127.0.0.1:{port}"
 let got = []
 http_request("GET", base + "/lines", nil, nil, {{"on_line": fn(l) {{
@@ -209,12 +239,15 @@ print(r.status, r.body)
 for bad in [{{"timeout": 1}}, {{"timeout_ms": -1}}, {{"on_line": 3}}, "x"] {{
     try {{ http_request("GET", base + "/err", nil, nil, bad) }} catch e {{ print(e.kind, e.message) }}
 }}
-"#), &[]);
+"#
+        ),
+        &[],
+    );
     assert!(ok, "{err}");
     assert_eq!(
         out,
         "[line 0, line 1]\nline 0\n429 {\"error\": \"rate limited\"}\n\
-         argument http_request(): 알 수 없는 옵션 'timeout' (가능: timeout_ms, on_line)\n\
+         argument http_request(): 알 수 없는 옵션 'timeout' (가능: timeout_ms, redirects, on_line, bytes, save_to)\n\
          argument http_request(): timeout_ms는 0 이상의 int여야 함 (0 = 무제한), -1 발견\n\
          argument http_request(): on_line은 함수여야 함, Int 발견\n\
          argument http_request(): options는 Map이어야 함, Str 발견\n"
@@ -242,10 +275,8 @@ fn test_llm_fanout_example_against_mock_api() {
     assert_eq!(&lines[7..], ["", "스트리밍:", "첫 줄이요", "둘째 줄", "셋째", "(stop_reason: end_turn)"]);
 
     // 키가 틀리면 401 → 예제가 상태와 본문을 담아 던진다 (조용히 넘어가지 않음)
-    let (ok, _, err) = run(
-        &src,
-        &[("ANTHROPIC_API_KEY", "wrong".into()), ("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{port}"))],
-    );
+    let (ok, _, err) =
+        run(&src, &[("ANTHROPIC_API_KEY", "wrong".into()), ("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{port}"))]);
     assert!(!ok);
     assert!(err.contains("401"), "{err}");
 }

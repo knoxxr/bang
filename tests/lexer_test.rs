@@ -19,31 +19,20 @@ fn test_all_examples_tokenize_without_error() {
             continue;
         }
 
-        let source = fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("{}: 파일 읽기 실패: {e}", path.display()));
+        let source = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: 파일 읽기 실패: {e}", path.display()));
 
         let mut lexer = Lexer::new(&source);
         let result = lexer.tokenize();
-        assert!(
-            result.is_ok(),
-            "{}: 토큰화 실패: {:?}",
-            path.display(),
-            result.unwrap_err()
-        );
+        assert!(result.is_ok(), "{}: 토큰화 실패: {:?}", path.display(), result.unwrap_err());
 
         let tokens = result.unwrap();
 
-        assert_eq!(
-            tokens.last().unwrap().kind,
-            TokenKind::Eof,
-            "{}: 마지막 토큰이 Eof가 아님",
-            path.display()
-        );
+        assert_eq!(tokens.last().unwrap().kind, TokenKind::Eof, "{}: 마지막 토큰이 Eof가 아님", path.display());
 
         count += 1;
     }
 
-    assert_eq!(count, 21, "examples/ 에 .bang 파일 21개 기대, {count}개 발견");
+    assert_eq!(count, 23, "examples/ 에 .bang 파일 23개 기대, {count}개 발견");
 }
 
 /// hello.bang 파일의 토큰화 결과가 예상과 일치하는지 확인

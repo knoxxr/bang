@@ -1,36 +1,35 @@
 #!/usr/bin/env bash
-# 정직한 벤치마크 재현 — 순차 bang vs CPython vs 병렬 bang.
-# 사용: bash bench/run.sh
+# 정직한 벤치마크 재현 — bang vs CPython (한 코어), bang 순차 vs 병렬 (코어 전체).
+# 사용: bash bench/run.sh [비교할 다른 bang 바이너리]
 set -e
-
 cd "$(dirname "$0")/.."
 
 BANG=./target/release/bang
-if [ ! -x "$BANG" ]; then
-    echo "release 빌드가 없습니다. 빌드 중..."
-    cargo build --release
-fi
+[ -x "$BANG" ] || cargo build --release
+OLD=${1:-}
+TIMEFORMAT=%R
 
-echo "== 측정 환경 =="
-uname -sm
+# 세 번 재서 가장 빠른 값 (초)
+best() {
+    local min=999 t
+    for _ in 1 2 3; do
+        t=$( { time "$@" >/dev/null 2>&1; } 2>&1 )
+        min=$(printf '%s\n%s\n' "$min" "$t" | sort -n | head -1)
+    done
+    echo "$min"
+}
+
+echo "== 측정 환경: $(uname -sm), $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo '?')코어, $(python3 --version 2>/dev/null || echo 'python3 없음'), $($BANG --version) =="
 echo
-
-run() { echo "-- $1 --"; /usr/bin/time -p $2 2>&1 | grep -E "real|^[0-9]"; echo; }
-
-echo "== 1) 순차 성능 (한 코어): bang이 CPython보다 느리다 =="
-run "bang 순차 (fib_seq)" "$BANG bench/fib_seq.bang"
-if command -v python3 >/dev/null 2>&1; then
-    run "CPython (fib.py)" "python3 bench/fib.py"
-else
-    echo "(python3 없음 — CPython 비교 생략)"; echo
-fi
-
-echo "== 2) 병렬 (코어 전체): bang이 스케일한다 =="
-run "bang 병렬 (fib_par)" "$BANG bench/fib_par.bang"
-
-echo "== 3) 거친 CPU 작업 =="
-run "순차 (loop_seq)" "$BANG bench/loop_seq.bang"
-run "병렬 (loop_par)" "$BANG bench/loop_par.bang"
-
-echo "요점: 순차는 CPython보다 몇 배 느리고, 병렬은 코어 수만큼 스케일한다."
-echo "Python threading은 GIL로 CPU 바운드를 병렬화하지 못한다."
+echo "== 1) 한 코어: bang vs CPython =="
+printf '%-10s %8s %8s %s\n' "" bang CPython "${OLD:+비교}"
+for b in fib loop sieve words records callbacks; do
+    py=-
+    command -v python3 >/dev/null 2>&1 && py=$(best python3 "bench/micro/$b.py")
+    printf '%-10s %8s %8s %s\n' "$b" "$(best $BANG "bench/micro/$b.bang")" "$py" "${OLD:+$(best "$OLD" "bench/micro/$b.bang")}"
+done
+echo
+echo "== 2) 코어 전체: 같은 일을 spawn으로 =="
+for b in fib loop; do
+    printf '%-10s 순차 %6s  병렬 %6s\n' "$b x8" "$(best $BANG "bench/${b}_seq.bang")" "$(best $BANG "bench/${b}_par.bang")"
+done

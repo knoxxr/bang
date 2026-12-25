@@ -51,7 +51,7 @@ print만 표시용으로 깊게 해소한다.
 구문 규칙
 
 
-문장 종결은 줄바꿈(세미콜론 없음). 렉서는 Newline 토큰을 내보내되,
+문장 종결은 줄바꿈(한 줄에 여럿이면 `;` — 같은 Newline 토큰, Phase 75). 렉서는 Newline 토큰을 내보내되,
 여는 괄호 ( [ { 안과 이항 연산자/콤마 직후의 줄바꿈은 억제한다.
 spawn은 단항 수준 전위 연산자(spawn fib(n) = spawn(fib(n))). 산술식 전체를
 spawn하려면 spawn (a + b)처럼 괄호.
@@ -67,18 +67,42 @@ src/
   ast/          AST 노드 (kind + span 분리: struct X { kind, span })
   parser/       재귀 하강 + Pratt
   resolver/     스코프/바인딩 정적 해석 (Phase 4)
-  compiler/     AST → 바이트코드 (Phase 5)
-  vm/           스택 VM (Phase 5). 메모리는 참조 카운팅(Arc) + 세대별 순환 수집(cycles.rs, Phase 60, SPEC 15장)
+  compiler      AST → 레지스터 바이트코드 (Phase 67에서 다시 씀). 명령 정의는 op.rs, AST 순회 도우미는 ast_walk.rs
+  vm            레지스터 VM (Phase 67): vm.rs(호출·되감기·작업·예외) + vm/exec.rs(실행 루프). 메모리는 참조 카운팅(Arc)
+                + 세대별 순환 수집(cycles.rs, Phase 60, SPEC 15장)
+  value         런타임 값 VmValue(16바이트)·클로저·전역. 깊은 중첩도 안전하게 해제(Nest)
+  ops           값 연산(산술·비교·인덱스·변환) — VM·빌트인 공용 순수 함수
+  isolate       작업 경계 격리(Isolator)   future 작업 결과   task 작업 상태(취소·대기)   module import 해석·작업별 사본
+  stack         네이티브 스택 여유 검사 (재귀로 값을 훑는 함수는 stack::deep/is_low 사용)
+  repl          대화형 셸
   cycles        순환 참조 수집기 — 후보 상태 벡터에서 trial deletion (src/cycles.rs)
   runtime/      RuntimeError + 채널(BangChannel, try_recv는 select용) + 채널 전송용 데이터 전용 Value
   stdlib/       빌트인 단일 등록 테이블(mod.rs BUILTINS: 이름·인자 수·구현) + 분야별 구현 파일
-                (core/concurrency/string/collections/math/json/time/fs/regex/net/sys/bytes/csv).
+                (core/concurrency/string/collections/math/json/time/fs/regex/net/sys/bytes/csv/types/encoding/db).
                 resolver(이름·인자 수)와 VM(디스패치)이 이 테이블 하나를 읽는다 (Phase 44).
-  scheduler/    M:N 스케줄러 (Phase 9) + 탄력 풀(Phase 28: idle 0이면 임시워커, cap 512)
+  scheduler     작업 스레드 풀 (Phase 9, 67). 기다리며 막히는 코드는 scheduler::blocking()으로 알린다 — 다른 워커가 대신 돈다
   codegen/      [실험적] AOT C 트랜스파일러(transpile) — 정수·문자열·함수 부분집합, 미지원은 에러
-  typeck/       정적 타입 검사 (Phase 25, bang check 통합)
-  regex/        자체 정규식 엔진 (Phase 21~22, 백트래킹 VM + 캡처)
-  pkg/          bang.toml 매니페스트 파서 (Phase 23, bang add/install)
+  types         런타임 타입 (Phase 68): 표기 → Type, 값 검사·설명(경로)·JSON Schema. 오타 제안(nearest)도 여기
+  typeck        정적 타입 검사 (Phase 25, Phase 68에서 다시 씀). bang check 통합, 확실한 잘못만 보고
+                import한 모듈(실행하지 않고 읽는다 — Modules)과 내장 함수까지. index()는 이름이 쓰인 곳(언어 서버용)
+  check         소스 하나를 읽고 해석하고 검사하는 한 흐름 (Phase 74, src/check.rs) — bang check·test·build·lsp가 함께 쓴다
+  docs          문서 보기 (Phase 74, src/docs.rs) — bang doc. 내장 함수 선언(stdlib/builtins.bang)을 읽는 곳
+  lsp           언어 서버 (Phase 74, src/lsp.rs) — bang lsp. 표준 출력은 프로토콜 전용이다
+  regex/        자체 정규식 엔진 (Phase 70에서 다시 씀) — parse.rs(패턴 → 프로그램) + mod.rs(방문 표시 백트래킹 / Pike VM, 언제나 선형)
+  digest        해시(md5·sha1·sha256·sha512)·HMAC·OS 난수 (Phase 70, src/digest.rs)
+  glob          파일 찾기 패턴 (Phase 70, src/glob.rs) — 디렉터리를 열 때마다 권한 검사
+  db            SQLite 연결 (Phase 70, src/db.rs, sqlite feature) — 작업끼리 차례 지키기·트랜잭션·취소
+  http/         HTTP/1.1 (Phase 71) — mod.rs(머리·본문 해석 공용), client.rs(연결 재사용·리다이렉트·프록시·TLS), server.rs(http_serve의
+                이벤트 루프). bang 값과 잇는 곳은 stdlib/net.rs·stdlib/serve.rs
+  signals       종료 신호 → 프로그램 취소 (Phase 71). 두 번째 신호는 즉시 종료
+  std/*.bang    실행 파일에 들어가는 표준 모듈 (Phase 71~72): std/http·std/cli·std/log·std/tool·std/claude·std/mcp. 등록은 module.rs EMBEDDED. bang fmt로 정리해 둘 것
+  pkg/          의존성 (Phase 73) — mod.rs(bang.toml·bang.lock 읽기·쓰기), install.rs(git으로 받기: add·install·update·remove)
+  bundle        단독 실행 파일 (Phase 73, src/bundle.rs) — bang build가 실행 파일 끝에 소스·asset·권한을 붙이고, 시작할 때 자기 끝을 확인한다
+  deadlock      교착 감지 (Phase 75, src/deadlock.rs) — 다른 작업을 기다리는 스레드의 명부. 새로 "다른 작업을 기다리는 곳"을 만들면
+                task::waiting_on_tasks를 거칠 것(명부에 오르고, 받지 않은 자식의 실패가 끼어든다). 바깥(소켓·파일·시계)을 기다리는 곳은
+                waiting_on — 활동 중으로 센다. 잠금 순서: 명부 → 기다리는 대상 → 자식 목록 → 자식 Future
+  conn          끊을 수 있는 소켓 I/O (Phase 69) — 논블로킹 소켓 + 취소로 깨울 수 있는 대기. 새 네트워크 코드는 이것을 쓴다
+  limits        실행 한도 (Phase 69) — --max-time/--max-memory, 할당량을 세는 전역 할당기
   reactor/      논블로킹 I/O 리액터 (Phase 34, polling 기반; serve_event가 사용)
   diagnostics   진단 출력 (Phase 65, src/diagnostics.rs) — 사람용·JSON Lines·다른 언어 습관 힌트. CLI 오류 출력은 main.rs emit() 경유.
   permissions   권한 모드 (Phase 64, src/permissions.rs) — --sandbox/--allow-*. Vm::call_builtin 한 곳에서 검사.
@@ -86,32 +110,38 @@ src/
 docs/SPEC.md    언어 명세 (동시성·serve_event 한계 포함). 의미 변경 시 함께 갱신.
 docs/PHILOSOPHY.md 헌법(9조 + 영구 거부 목록 + 거절의 기록). 기능 제안은 이것과 대조.
 docs/VISION.md  활성화 계획(철학+GTM 종합). P0~P2 실행 로드맵.
-docs/TUTORIAL.md 진행형 입문 튜토리얼 (먼저 읽는 문서).
-docs/GUIDE.md   사용자 가이드 (초기 버전 기준 — 최신은 TUTORIAL/SPEC).
-wiki/           GitHub Wiki 사용자 매뉴얼 원본(한국어 14페이지). 사용자에게 보이는 동작이 바뀌면 함께 갱신하고
+docs/TUTORIAL.md 진행형 입문 튜토리얼 (먼저 읽는 문서). 예제와 출력을 verify_wiki.py가 실행해 확인한다 (docs/WHY.md도).
+docs/GUIDE.md   실전 안내서 — examples/links(여러 파일 예제 프로젝트)를 만드는 과정 (Phase 75). 예제를 바꾸면 함께 갱신.
+wiki/           GitHub Wiki 사용자 매뉴얼 원본(한국어 16페이지). 사용자에게 보이는 동작이 바뀌면 함께 갱신하고
                 python3 wiki/tools/verify_wiki.py 로 검증(bang 블록 실행·출력 비교 + 내부 링크 검사).
                 게시: sh wiki/tools/publish.sh (위키 push 권한 필요).
 정본 실행 엔진: VM. SPEC의 의미는 VM 기준이며, 다른 백엔드는 미지원 기능에서 명확한 에러를 내야 한다.
 
 빌트인 추가 절차 (번호 = src/stdlib/mod.rs BUILTINS에서의 위치, 바이트코드에 박히는 대외 계약)
   1. 분야 파일(src/stdlib/<분야>.rs)에 구현 함수 작성:
-     pub(crate) fn b_<이름>(vm: &mut Vm, args: Vec<VmValue>, span: Span, stop_depth: usize)
-       -> Result<VmValue, RuntimeError>
-     인자 검사는 req_args/str_arg/int_of/list_arg/bytes_arg/data_arg. 실패는 RuntimeError(catch 가능),
+     pub(crate) fn b_<이름>(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError>
+     사용자 콜백은 vm.call_value(&f, [인자], span)으로 부르고 이름을 mod.rs takes_callback에 넣는다.
+     오래 기다릴 수 있으면 may_block에도 넣는다(취소·대기 지점은 task::waiting_on/check_cancel).
+     인자 검사는 str_arg/int_of/list_arg/list_ref/bytes_arg/data_arg. 실패는 RuntimeError(catch 가능),
      unwrap/panic 금지. 쓰지 않는 매개변수는 _ 접두사.
-  2. BUILTINS **끝에만** 한 행 추가: Builtin { name, arity(None=가변), func }, // 번호
-     기존 행의 순서·이름·인자 수는 절대 바꾸지 않는다.
+  2. BUILTINS **끝에만** 한 행 추가: b("이름", 최소 인자 수, 최대 인자 수(MANY=무제한), 구현), // 번호
+     인자 수는 resolver와 Vm::call_builtin이 검사한다 — 구현 함수는 개수를 다시 보지 않는다.
+     기존 행의 순서·이름은 절대 바꾸지 않는다. 인자 수는 넓힐 수만 있다(선택 인자 추가 — 쓰던 호출이 그대로 된다).
   3. tests/builtin_table_test.rs GOLDEN 끝에 같은 행 추가 (기존 행 수정 = 계약 위반).
   4. 결정적 동작이면 tests/fixtures/builtins_snapshot.bang에 호출 추가 + .expected 갱신.
-  5. 문서: SPEC 해당 장, llms.txt(개수 포함), README 표, TUTORIAL(필요 시),
+  5. src/stdlib/builtins.bang의 분야 절에 선언 추가 — 시그니처·설명·예제(`식  // → 출력`). bang doc, 편집기, bang check의
+     내장 함수 검사가 이것을 읽는다. tests/builtin_docs_test.rs가 인자 수·예제 출력·"거절한 호출은 정말 에러"를 확인한다.
+     실행 중 검사보다 엄격하게 적지 말 것(거짓 양성이 된다).
+  6. 문서: SPEC 해당 장, llms.txt(개수 포함), README 표, TUTORIAL(필요 시),
      editors/vscode-bang 문법 빌트인 목록·README 개수, CLAUDE.md 체크리스트.
 빌트인 명명 규칙
   - 분야 접두사: tcp_* (소켓), regex_*, json_*, proc_* (프로세스), env_* (환경),
     file_* (파일), dir_* (디렉터리), bytes_* (바이트 변환), path_* (경로 문자열), csv_* (CSV),
-    http_* (HTTP 클라이언트). 동사는 접두사 뒤: file_read_bytes.
+    http_* (HTTP 클라이언트), db_* (데이터베이스), url_*, base64_*. 동사는 접두사 뒤: file_read_bytes.
   - 기존 비접두사 이름(read_file, list_dir, is_dir, sleep 등)은 번호 계약상 유지하며 개명하지 않는다.
   - 범용 연산(len, slice, push, map 등)은 접두사 없이 여러 타입을 받는 하나의 이름으로 확장한다.
-의존성: polling(리액터), rustls+webpki-roots(https feature, 기본 켜짐 — 자급 코어의 유일한 예외).
+의존성: polling(리액터), rustls+webpki-roots(https feature)와 rusqlite(sqlite feature) — 기본 켜짐, 자급 코어의 두 예외.
+        최소 Rust 1.89 (rusqlite).
         CI는 --no-default-features 빌드도 검증. (cranelift는 Phase 44에서 JIT와 함께 제거)
 eval/           LLM 정답률 측정 (Phase 66): tasks/<id>/{task.md, reference.bang, solution_test.bang} + run.bang(bang으로 작성).
                 bang eval/run.bang --reference / --empty 는 API 없이 과제 검증(tests/eval_test.rs가 CI에서 실행).
@@ -807,3 +837,116 @@ Value는 Clone + Send를 만족해야 한다(스레드 이동 가능). 데이터
              회귀: tests/eval_test.rs +3(정답 모드 32/32, 빈 답 0/32, 가짜 API 종단 — 429 재시도·Python 습관 오답의 수리 요청에
                힌트 전달·끝까지 틀리는 과제·요청 형식(헤더·모델·캐시·llms.txt)·토큰 집계). 실제 API 측정은 미실행(비용 — 사용자 승인 대기).
              문서: eval/README.md(실행·비용 추정·과제 추가), VISION 9장 선행 지표, CLAUDE.md 모듈 경계.
+✅ Phase 67 — 실행 엔진 재작성 (사용자 지시: "실 프로젝트 가능하게 최대한 개선, 기존 컨셉 바꿔도 됨") — v0.52.0  [동작 바뀜]
+             스택 VM → 레지스터 VM. 컴파일러(compiler.rs)·값(value.rs)·실행 루프(vm/exec.rs)·스케줄러·Future·표준 라이브러리
+               접착부를 다시 썼다. 의미는 기존 테스트 474개로 확인(의도한 변경 3건만 기대값 수정).
+             성능(4 vCPU, CPython 3.13): fib 0.50→0.063s(CPython 0.080), 산술 반복 1.30→0.163(0.264), sieve 0.99→0.09(0.10),
+               문자열+맵 0.23→0.108(0.069), 콜백 0.33→0.167(0.101), fib(32)×8 병렬 3.9→0.34s. bench/README 재작성, bench/micro 신설.
+             (고친 결함) 함수 본문이 크면(±32KB 이동) 조용히 오동작, 리스트 리터럴 65,536개 이상 깨짐, 형제 블록의 클로저가 슬롯 공유,
+               문자열 이어 붙이기 O(n²), 안쪽 블록 let이 전역을 덮어씀, NaN 비교, JSON 서로게이트 쌍, channel(n)의 n 무시,
+               select 폴링(1ms), 깊게 중첩된 값 해제·끝없는 재귀·콜백 재귀 = 프로세스 abort → limit 에러 또는 정상 처리,
+               작업이 작업을 기다리며 풀을 다 채우면 교착 → 대기자가 직접 실행, 작업 사이 모듈 상태 공유 → 작업별 사본,
+               동시 import의 거짓 "순환 import", 서버 accept 반복에서 끝난 작업이 쌓이는 메모리 증가, serve_event 본문·큰 응답.
+             (동작 변경) 반복문·블록의 변수는 실행할 때마다 새 변수(헌법 1조 문구 개정), channel(n) 배압, 잡히지 않은 에러에 호출 경로,
+               타입 에러에 이름, 에러 종류 limit 추가, REPL이 식의 값을 보여 주고 `_`에 담음(여러 줄 입력 결함도 수정).
+             회귀: tests/engine_test.rs +18, repl 단위 +2, scheduler 단위 +3. (tests: 502 green 양쪽 feature, clippy 0, 위키 77블록)
+             rustfmt.toml(폭 120) 추가, 저장소 전체 cargo fmt 적용 — CI가 cargo fmt --check로 유지한다.
+✅ Phase 68 — 언어 확장: 타입 선언·match·짧은 표기 (사용자 지시: 실 프로젝트·미래 트렌드) — v0.53.0
+             타입(src/types.rs): `type` 선언, `list[T]`·`map[K, V]`·레코드(`{name: str, age?: int}`)·합집합·`T?`·리터럴 타입, 재귀,
+               모듈 간(`m.User` — import 뒤 Op::BindType으로 본문을 채운다). 다시 대입·`+=`·경로 대입도 검사(compiler의 Closed:
+               결과가 늘 맞는 갱신은 제자리, 나머지는 계산→검사→대입). 메시지에 경로(`t.members[1].role`). `float` 자리에 int 허용.
+               끝까지 return이 없으면 nil을 반환 타입으로 검사. 새 값 VmValue::Type(TypeDef).
+             빌트인 135~137: schema(T)→JSON Schema, validate(T, v), fn_info(f)→{name, doc, params, returns}(위 주석 = 설명).
+             문법: match(키워드 — 리터럴·이름:타입·리스트·맵·`|`·if 조건·블록/식/return 갈래), 화살표 `x => …`, 이름 있는 인자, `...` 나머지·
+               펼치기(호출·리스트·맵), `?.`·`?.[ ]`·`??`, finally, 맵 분해, `{name}`·`{[k]: v}`, `.`으로 시작하는 줄 잇기.
+               type·finally는 그 자리에서만 특별한 단어.
+             bang check(src/typeck.rs 다시 씀): 레코드 필드 오타·없는 필드, match 빠진 갈래, 반환 누락, 구조 타입 충돌.
+               이름·타입·필드 오타 제안(types::nearest — 편집 거리). 진단 힌트 추가(struct·switch·await·`? :`·`=> {a: 1}`).
+             ExprKind::Function(Box<Function>)로 분리 — 파서 재귀 프레임이 커져 깊은 중첩에서 스택이 넘치던 것 방지.
+             AOT는 새 문법을 모두 명확한 에러로 거절. fmt는 `.`·`?.`·`|`로 시작하는 줄을 한 단계 들여쓴다.
+             회귀: tests/language_test.rs +16, fmt +1, 스냅샷 +3줄. 문서: SPEC 2·3·4·5·8·9장, llms.txt(138개), 위키, 헌법 수용 기록.
+✅ Phase 69 — 동시성 제어: 시간 제한·취소·한도 — v0.54.0  [동작 바뀜]
+             빌트인 138~141: timeout(ms, f)(같은 작업 안에서 부름 — 변수 공유), cancel(future), is_done(future), race(fns).
+             src/task.rs: TaskCtl에 멈춘 까닭(kind·메시지), 타이머 스레드(after), run_blocking(끊을 수 없는 일 맡기기), forward_cancel.
+             src/conn.rs: 소켓을 모두 논블로킹으로 바꾸고 취소로 깨울 수 있는 대기를 둠 → timeout·cancel이 소켓·HTTP·proc_run까지 끊는다.
+               끊은 뒤에도 연결은 쓸 수 있고, 한 연결에서 읽기와 쓰기를 동시에 할 수 있다(이전에는 잠금 하나를 나눠 썼다).
+             (동작 변경) 한 작업이 실패하면 같은 스코프의 형제를 취소(이전: 끝까지 기다림), 본문에서 예외가 나도 자식 취소.
+               parallel_map은 실패한 원소의 뒤만 취소 — 언제나 순서상 첫 에러. 대기 시간 초과는 io가 아니라 timeout 종류.
+             인자 수를 (최소, 최대) 범위로(BUILTINS·resolver·Vm::call_builtin 한 곳에서 검사, req_args 제거).
+               넓힌 것: parallel_map(동시 수) http_get(headers, options) proc_run(stdin·cwd·env) json_stringify(들여쓰기)
+               round(자릿수) int(진법) get·split·slice·enumerate의 선택 인자.
+             한도: --max-time, --max-memory (src/limits.rs, run·test). 넘으면 limit 에러로 취소 → 2초 안에 안 끝나면 강제 종료.
+             에러 종류 timeout·cancelled 추가. 회귀: tests/concurrency_test.rs +11, conn 단위 +4, limits·task 단위 +2.
+✅ Phase 70 — 표준 라이브러리: 실무에 꼭 필요한 것 — v0.55.0  [동작 바뀜]
+             정규식 다시 씀(src/regex/): 언제나 선형 시간((a+)+$ 폭주 없음), 게으른 수량자·\b·(?:)·(?<이름>)·(?i)(?m)(?s),
+               역참조·앞뒤 살피기·모르는 이스케이프는 에러(이전: 조용히 다르게 해석). Python re와 무작위 6000건 비교.
+             빌트인 142~166: regex_groups_all/split/escape, hash·hmac·base64_*·url_*·random_bytes·uuid(자체 구현, src/digest.rs),
+               parse_time, omit(맵에서 키 빼기), file_each_line·file_info·file_copy·dir_remove·glob·temp_dir,
+               db_open/query/exec/transaction/close (SQLite — rusqlite bundled, sqlite feature. 헌법 5조의 두 번째 예외).
+             넓힌 것: regex_replace(함수), format_time(형식·시차), env_get(기본값), proc_run(on_line·stdin에 채널).
+             (동작 변경) list_dir는 정렬된 결과. random_int는 치우침 없음·전체 범위. 난수 시드는 OS에서.
+             DB: 연결은 작업끼리 공유(차례 지키기, 5초 → timeout), 트랜잭션은 BEGIN IMMEDIATE·겹치면 savepoint·취소면 rollback,
+               권한 모드에서는 ATTACH 금지. 회귀: tests/stdlib_test.rs +9, 정규식 단위 6, digest 단위 3.
+✅ Phase 71 — 웹 서비스와 명령줄 도구 — v0.56.0  [동작 바뀜]
+             http_serve(167): 이벤트 루프가 요청을 다 받은 뒤 요청마다 격리된 작업에서 처리기를 부른다. 요청·응답은 맵, 스트리밍(SSE)·
+               파일(ETag·Range)·한도·정상 종료. 모호한 요청(CL+TE 등)은 거절. 처리량 실측: 4 vCPU, 연결 32개에서 초당 13만 건.
+             HTTP 클라이언트 다시 씀(src/http/client.rs): 연결 재사용(POST는 서버가 이어 쓰겠다고 밝힌 연결에만), 리다이렉트,
+               프록시 환경 변수, SSL_CERT_FILE, 옵션 redirects·bytes·save_to, 결과에 url. 권한은 옮겨 가는 곳마다 확인.
+             표준 모듈(src/std/, 실행 파일에 포함): std/http(라우터 등) std/cli(함수 → 명령줄 도구) std/log.
+             종료 신호: SIGINT·SIGTERM → 취소(finally 실행, 서버는 하던 요청을 마침), 종료 코드 130·143. input()도 취소됨(Unix).
+             언어: `x => {a: 1}`은 맵(블록일 수 없는 모양일 때), 매개변수·필드 줄 끝 주석도 설명, 나머지 매개변수를 이름으로(리스트),
+               fn_info에 rest·기본값에서 짐작한 타입, get(list, i, 기본값), 이름 없는 함수의 안 쓴 매개변수는 경고하지 않음.
+             (동작 변경) HTTP 요청이 리다이렉트를 따라간다(이전: 3xx를 그대로 돌려줌 — redirects: 0).
+             (고친 결함) proc_run이 stderr가 많은 프로그램에서 교착(Phase 70에서 생김) — 모으기만 하는 파이프는 한도 없이 읽는다.
+             회귀: tests/web_test.rs +25. 문서: SPEC 12장 갱신·21~23장 신설, 위키 "웹 서비스와 명령줄 도구", 예제 web_api.bang.
+✅ Phase 72 — AI: 모델과 도구 — v0.57.0
+             std/tool(함수 → 도구 맵, 회사 중립), std/claude(Claude API: ask·chat·run·file·send — 스트림 조립·재시도·타입에 맞는 답·
+               도구 되풀이·승인·거절/잘림 에러), std/mcp(서버 serve·handler, 클라이언트 with_client — 2026-07-28 무상태 방식과
+               initialize 방식 모두). bang mcp [권한·한도] [--http 주소] 파일: 설명 주석이 있는 함수를 모두 도구로.
+             빌트인 168 capture(f)→{value, output}, 169 is_main().
+             언어: if 식 갈래의 맵 리터럴(`if c { {a: 1} } else { {} }`). 이름 있는 인자 오타 제안(types::no_param).
+               라우터 이름에서 메서드를 빼면 모든 메서드.
+             확인: 공식 MCP SDK(TypeScript v1·v2)의 클라이언트·서버와 stdio·HTTP, 새 방식·이전 방식으로 직접 붙여 봄(저장소 테스트에는 없음).
+               Claude API는 가짜 서버로만 시험했다 — 실제 호출은 비용이 들어 사용자 승인 후.
+             회귀: tests/ai_test.rs +16. 문서: SPEC 24장 신설, 위키 "AI 도구와 에이전트", 예제 agent.bang.
+✅ Phase 73 — 배포: 단독 실행 파일과 의존성 잠금 — v0.58.0  [동작 바뀜]
+             bang build를 새로 정함(이전: 컴파일 통계 출력): bang 실행 파일의 사본 + 소스·모듈·asset·권한·한도 = bang 없이 도는 파일 하나.
+               --runtime으로 다른 운영체제용(같은 버전인지 표시로 확인), --include, 가상 경로(만든 컴퓨터의 폴더 이름이 들어가지 않음).
+             빌트인 170 asset(path)(부른 파일 기준, 묶음이면 안에서 읽음), std/http의 assets 처리기.
+             의존성 다시 씀: bang.lock(커밋 기록), install --locked, update, remove, add에서 이름 생략, 의존성의 의존성, 고친 폴더 보호,
+               이름·판·주소 검사(git 옵션·ext:: 주입 차단). bang.toml의 읽을 수 없는 줄은 에러(이전: 무시).
+             bang check가 폴더·여러 파일을 받음. bang new가 테스트 파일도 만듦.
+             회귀: tests/deploy_test.rs +7(로컬 git 저장소), bundle·pkg 단위. macOS 서명·Windows 교차 빌드는 확인하지 못함.
+             문서: SPEC 16.1·25장 신설, 위키 도구·모듈과 패키지.
+✅ Phase 74 — 도구: 모듈을 넘는 검사·문서 보기·언어 서버 — v0.59.0  [동작 바뀜]
+             bang check가 import한 모듈(없는 모듈·이름·타입, 인자의 수·이름·타입)과 내장 함수(인자·옵션·결과의 필드)를 실행 없이 본다.
+               내장 함수 선언은 src/stdlib/builtins.bang 하나 — 문서·편집기·검사가 같은 것을 읽고, 테스트가 실제 동작과 맞는지 확인한다.
+               콜백의 매개변수는 리스트 원소의 타입을 안다. 확실하지 않으면 보고하지 않는다(예제·문서 코드 블록 전체에서 거짓 양성 없음).
+             bang doc(내장 함수·표준 모듈·내 모듈·llms), bang lsp(진단·완성·설명·이동·이름 바꾸기·포맷), bang test --filter=글.
+             VS Code 확장 0.2.0: 언어 서버 연결(vscode-languageclient), 없어진 인터프리터 설정 제거, 스니펫을 지금 문법으로.
+             표준 모듈의 내부 이름은 `_`로 시작하게 바꿨다(문서와 완성에 나오지 않음).
+             (동작 변경) range()에 float을 주면 argument 에러(이전: 소수점 아래를 조용히 버림). 타입 오류도 [줄:열]로 시작한다.
+             (고친 결함) BANG_PATH를 Windows에서도 바르게 나눔. 안 쓴 매개변수 경고가 매개변수를 가리킴.
+             확인: 언어 서버는 프로토콜 테스트(tests/lsp_test.rs)와 깨진 소스 무작위 호출(4만 문서, 내부 오류 없음, 최대 6ms),
+               vscode-jsonrpc 클라이언트로 붙여 봄. 실제 VS Code 화면에서는 시험하지 못했다.
+             회귀: tests/check_test.rs·doc_test.rs·builtin_docs_test.rs·lsp_test.rs. 문서: SPEC 9.3·13.3·13.4.
+✅ Phase 75 — 실전 점검: 실제 프로그램을 써 보며 고친 것 — v0.60.0  [동작 바뀜]
+             examples/links(링크 모음: 명령줄 + 웹 + SQLite + 동시 확인 + 로그인 + 테스트, 여러 파일)를 만들고, 막히거나 어색한 곳을
+               언어·표준 라이브러리·도구에서 고쳤다. docs/GUIDE.md는 그 과정을 설명하는 실전 안내서로, TUTORIAL.md는 지금 문법으로 새로 썼다.
+             언어: 식 자리의 throw·return·break·continue(ExprKind::Leave — `find(id) ?? throw …`), for·매개변수에서 분해, 분해의 기본값,
+               글 묶음(여는 """ 뒤에서 줄을 바꾸면 들여쓰기를 뺀다), `x => {name}`은 맵, `;`는 줄바꿈과 같다(줄 끝 것은 fmt가 지움),
+               다시 던진 에러는 처음 난 자리와 호출 경로를 지킨다.
+             동시성: 결과를 받지 않은 작업(문장으로 쓴 spawn)이 실패하면 부모가 다른 작업을 기다리는 곳에서 바로 던져진다(이전: 채널을 닫지
+               못하고 죽은 생산자를 영원히 기다림). 모든 작업이 서로를 기다리면 새 에러 종류 deadlock (src/deadlock.rs).
+             빌트인 171·172 password_hash·password_verify(PBKDF2). 넓힌 것: split(바이트·횟수) find(바이트). db_exec의 changes는 그 문장이
+               바꾼 행만(트리거 제외). std/http의 query·form(타입에 맞게 — 모르는 이름은 버림)·sign·unsign, std/cli의 fail.
+             진단: 한 줄에 첫 문법 오류 하나, 닫지 않은 괄호는 연 곳에, 토큰은 소스에 적힌 철자로, 긴 줄은 앞뒤만, 한글 폭에 맞는 ^.
+               경고: 결과가 버려지는 식, 동시에 돌지 않는 `x => spawn f(x)`. 안 쓴 변수 경고는 그 이름을 가리킨다.
+             (고친 결함) 아주 긴 식이 스택을 넘치게 함(높이 3000 한도), 콜백에서 난 에러가 모듈의 try/finally를 거치면 모듈의 줄로 잘못
+               보고됨, 서버를 못 띄우면 http.with_server가 멈춤, bang doc이 let의 설명을 빠뜨림.
+             문서 검증: verify_wiki.py가 TUTORIAL·WHY도 실행하고 페이지를 나란히 돈다. 매뉴얼의 판 번호를 테스트가 확인한다.
+             성능: 대기 명부·자식 목록 때문에 spawn·채널 왕복이 2~4% 느려짐(실측), 계산은 그대로.
+             Windows: MinGW로 빌드해 Wine에서 테스트 전체를 돌림(git이 필요한 3개 제외 통과), Linux에서 `--runtime`으로 만든 .exe도 실행됨.
+               이때 찾은 결함 — glob("C:/폴더/*")가 드라이브 기준 상대 경로를 돌려줌, 언어 서버가 드라이브의 `:`을 부호화해 열린 파일을
+               다른 파일로 봄, Windows에서만 나는 clippy 경고 2건.
+             확인하지 못한 것: 실제 Windows·macOS 컴퓨터(macOS는 컴파일 검사만), VS Code 화면, macOS 서명, 실제 Claude API.

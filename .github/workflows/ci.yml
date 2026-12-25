@@ -27,7 +27,7 @@ jobs:
         run: cargo test --verbose --no-fail-fast
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
-      # 자급 코어 빌드(https 끔)가 계속 컴파일·통과하는지 확인 (헌법 5조의 예외 범위 고정)
+      # 자급 코어 빌드(https·sqlite 끔)가 계속 컴파일·통과하는지 확인 (헌법 5조의 예외 범위 고정)
       - name: cargo test (no default features)
         run: cargo test --no-default-features --no-fail-fast
       - name: cargo clippy (no default features)
@@ -42,9 +42,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: cargo fmt --check
+        run: cargo fmt --check
       - name: build bang
         run: cargo build
       - name: verify wiki
         run: python3 wiki/tools/verify_wiki.py target/debug/bang
-      - name: bang fmt --check (examples·tests·bench·eval)
-        run: ./target/debug/bang fmt --check examples tests bench eval
+      - name: bang check (examples·src/std)
+        run: ./target/debug/bang check examples src/std
+      - name: bang fmt --check (examples·tests·bench·eval·src)
+        run: ./target/debug/bang fmt --check examples tests bench eval src

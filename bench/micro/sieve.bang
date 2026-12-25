@@ -1,0 +1,15 @@
+fn sieve(n) {
+    let p = []
+    for i in range(n + 1) { p += [true] }
+    let i = 2
+    while i * i <= n {
+        if p[i] { let j = i * i
+            while j <= n { p[j] = false
+                j += i } }
+        i += 1
+    }
+    let c = 0
+    for k in range(2, n + 1) { if p[k] { c += 1 } }
+    return c
+}
+print(sieve(1000000))

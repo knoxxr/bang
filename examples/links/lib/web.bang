@@ -1,0 +1,111 @@
+// 웹 화면과 JSON API.
+
+let http = import("std/http")
+let store = import("store.bang")
+
+let WEEK = 7 * 24 * 3600
+
+// 화면의 추가 폼
+type AddForm = {url: str, tags?: str}
+
+// 로그인한 사용자만 처리기를 부른다.
+fn _private(secret: str, handler: fn) -> fn {
+    return fn(req) {
+        if http.unsign(http.cookies(req)?.session, secret) == nil {
+            if req.path.starts_with("/api/") { throw http.error(401, "로그인이 필요합니다") }
+            return http.redirect("/login")
+        }
+        return handler(req)
+    }
+}
+
+fn _page(title: str, body: str) {
+    return http.html(f"""
+        <!doctype html>
+        <html lang="ko">
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width">
+        <title>{http.escape(title)}</title>
+        <link rel="stylesheet" href="/static/style.css">
+        <main>{body}</main>
+        </html>
+    """)
+}
+
+fn _item(link) -> str {
+    let mark = match link.status {
+        nil => ""
+        0 => " <b class=bad>연결 안 됨</b>"
+        s if s >= 400 => f" <b class=bad>{s}</b>"
+        _ => ""
+    }
+    let tags = link.tags.map(t => f"<a class=tag href=\"/?tag={url_encode(t)}\">{http.escape(t)}</a>").join(" ")
+    return f"<li><a href=\"{http.escape(link.url)}\">{http.escape(link.title)}</a>{mark} {tags}</li>"
+}
+
+fn _home(db) {
+    return fn(req) {
+        let q = get(req.query, "q", "")
+        let links = store.search(db, q, get(req.query, "tag", nil))
+        return _page("링크", f"""
+            <form><input name=q value="{http.escape(q)}" placeholder="찾기"></form>
+            <form method=post action="/add"><input name=url placeholder="https://"> <input name=tags placeholder="태그, 태그"> <button>추가</button></form>
+            <ul>{links.map(_item).join("\n")}</ul>
+        """)
+    }
+}
+
+fn _id(req) -> int {
+    try {
+        return int(req.params.id)
+    } catch e {
+        throw http.error(400, "번호가 아닙니다")
+    }
+}
+
+// 저장소의 "잘못된 입력"은 400으로
+fn _add(db, link) {
+    try {
+        return store.add(db, link)
+    } catch e {
+        if get(e, "kind", nil) == "invalid" { throw http.error(400, e.message) }
+        throw e
+    }
+}
+
+// 웹 앱의 처리기를 만든다.
+fn app(
+    db,
+    user: str,
+    password: str, // password_hash로 바꿔 둔 암호
+    secret: str, // 로그인 쿠키에 서명할 비밀
+) -> fn {
+    let private = {
+        "GET /": _home(db),
+        "POST /add": fn(req) {
+            let {url, tags = ""} = http.form(req, AddForm)
+            _add(db, {url, tags: tags.split(",").filter(t => t.trim())})
+            return http.redirect("/", 303)
+        },
+        "GET /api/links": req => store.search(db, get(req.query, "q", ""), get(req.query, "tag", nil)),
+        "POST /api/links": req => http.json(_add(db, http.body(req, store.NewLink)), 201),
+        "GET /api/links/{id}": req => store.find(db, _id(req)) ?? throw http.error(404),
+        "DELETE /api/links/{id}": fn(req) {
+            if not store.remove(db, _id(req)) { throw http.error(404) }
+        },
+        "GET /api/tags": _ => store.tag_counts(db),
+    }
+    let routes = {
+        "GET /login": _ => _page("로그인", "<form method=post><input name=user> <input name=password type=password> <button>로그인</button></form>"),
+        "POST /login": fn(req) {
+            let {user: name = "", password: given = ""} = http.form(req)
+            // 이름이 틀려도 암호를 확인한다 — 걸린 시간으로 이름을 알아낼 수 없게
+            if not password_verify(given, password) or name != user { return http.redirect("/login", 303) }
+            let session = http.sign({user}, secret, max_age = WEEK)
+            return http.with_headers(http.redirect("/", 303), {"Set-Cookie": http.cookie("session", session, max_age = WEEK)})
+        },
+        "GET /static/{path...}": http.assets(name => asset("../public/" + name)),
+    }
+    for path, handler in private { routes[path] = _private(secret, handler) }
+    return http.router(routes)
+}

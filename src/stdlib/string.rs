@@ -2,212 +2,153 @@
 
 use super::prelude::*;
 
-/// 20: split(s, sep)
-pub(crate) fn b_split(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("split", &args, 2, span)?;
+/// 20: split(s[, sep[, 횟수]]) — 글이나 바이트
+pub(crate) fn b_split(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    let times = match args.get(2) {
+        None | Some(VmValue::Nil) => usize::MAX - 1,
+        Some(v) => match int_of("split", v, span)? {
+            n if n < 0 => {
+                let msg = format!("split(): 나눌 횟수는 0 이상이어야 함, {n} 발견");
+                return Err(RuntimeError::new(msg, span).with_kind(kind::ARGUMENT));
+            }
+            n => n as usize,
+        },
+    };
+    if let (VmValue::Bytes(b), Some(sep)) = (&args[0], args.get(1)) {
+        let sep = data_arg("split", sep, span)?;
+        if sep.is_empty() {
+            return Err(RuntimeError::new("split: 바이트의 구분자가 비어 있음", span));
+        }
+        let (mut out, mut rest) = (Vec::new(), &b[..]);
+        while let (true, Some(i)) = (out.len() < times, find_bytes(rest, sep)) {
+            out.push(VmValue::Bytes(Arc::new(rest[..i].to_vec())));
+            rest = &rest[i + sep.len()..];
+        }
+        out.push(VmValue::Bytes(Arc::new(rest.to_vec())));
+        return Ok(VmValue::list(out));
+    }
     let s = str_arg("split", &args[0], span)?;
-    let sep = str_arg("split", &args[1], span)?;
-    Ok(VmValue::List(Arc::new(
-        s.split(sep.as_str())
-            .map(|p| VmValue::Str(p.to_string()))
-            .collect(),
-    )))
+    let Some(sep) = args.get(1).filter(|v| !matches!(v, VmValue::Nil)) else {
+        // 구분자를 생략하면 공백 덩어리로 나눈다 (빈 조각 없음)
+        let (mut out, mut rest) = (Vec::new(), s.trim_start());
+        while let (true, Some(i)) = (out.len() < times, rest.find(char::is_whitespace)) {
+            out.push(VmValue::str(&rest[..i]));
+            rest = rest[i..].trim_start();
+        }
+        if !rest.is_empty() {
+            out.push(VmValue::str(rest));
+        }
+        return Ok(VmValue::list(out));
+    };
+    let sep = str_arg("split", sep, span)?;
+    Ok(VmValue::list(s.splitn(times + 1, sep).map(VmValue::str).collect()))
+}
+
+/// 바이트 열에서 처음 나오는 자리.
+fn find_bytes(all: &[u8], sub: &[u8]) -> Option<usize> {
+    let Some((first, tail)) = sub.split_first() else { return Some(0) };
+    let mut from = 0;
+    while let Some(i) = all.get(from..)?.iter().position(|b| b == first) {
+        if all[from + i + 1..].starts_with(tail) {
+            return Some(from + i);
+        }
+        from += i + 1;
+    }
+    None
 }
 
 /// 21: join(list, sep)
-pub(crate) fn b_join(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("join", &args, 2, span)?;
-    let list = list_arg("join", &args[0], span)?;
+pub(crate) fn b_join(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    let list = list_ref("join", &args[0], span)?;
     let sep = str_arg("join", &args[1], span)?;
     let parts: Vec<String> = list.iter().map(|v| format!("{v}")).collect();
-    Ok(VmValue::Str(parts.join(&sep)))
+    Ok(VmValue::str(parts.join(sep)))
 }
 
 /// 22: trim(s)
-pub(crate) fn b_trim(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("trim", &args, 1, span)?;
-    Ok(VmValue::Str(
-        str_arg("trim", &args[0], span)?.trim().to_string(),
-    ))
+pub(crate) fn b_trim(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    Ok(VmValue::str(str_arg("trim", &args[0], span)?.trim().to_string()))
 }
 
 /// 23: trim_start(s)
-pub(crate) fn b_trim_start(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("trim_start", &args, 1, span)?;
-    Ok(VmValue::Str(
-        str_arg("trim_start", &args[0], span)?
-            .trim_start()
-            .to_string(),
-    ))
+pub(crate) fn b_trim_start(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    Ok(VmValue::str(str_arg("trim_start", &args[0], span)?.trim_start().to_string()))
 }
 
 /// 24: trim_end(s)
-pub(crate) fn b_trim_end(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("trim_end", &args, 1, span)?;
-    Ok(VmValue::Str(
-        str_arg("trim_end", &args[0], span)?.trim_end().to_string(),
-    ))
+pub(crate) fn b_trim_end(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    Ok(VmValue::str(str_arg("trim_end", &args[0], span)?.trim_end().to_string()))
 }
 
 /// 25: replace(s, from, to)
-pub(crate) fn b_replace(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("replace", &args, 3, span)?;
+pub(crate) fn b_replace(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
     let s = str_arg("replace", &args[0], span)?;
     let from = str_arg("replace", &args[1], span)?;
     let to = str_arg("replace", &args[2], span)?;
-    Ok(VmValue::Str(s.replace(from.as_str(), &to)))
+    Ok(VmValue::str(s.replace(from, to)))
 }
 
 /// 26: contains(s, sub)
-pub(crate) fn b_contains(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("contains", &args, 2, span)?;
+pub(crate) fn b_contains(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
     let s = str_arg("contains", &args[0], span)?;
     let sub = str_arg("contains", &args[1], span)?;
-    Ok(VmValue::Bool(s.contains(sub.as_str())))
+    Ok(VmValue::Bool(s.contains(sub)))
 }
 
 /// 27: starts_with(s, prefix)
-pub(crate) fn b_starts_with(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("starts_with", &args, 2, span)?;
+pub(crate) fn b_starts_with(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
     let s = str_arg("starts_with", &args[0], span)?;
     let pre = str_arg("starts_with", &args[1], span)?;
-    Ok(VmValue::Bool(s.starts_with(pre.as_str())))
+    Ok(VmValue::Bool(s.starts_with(pre)))
 }
 
 /// 28: ends_with(s, suffix)
-pub(crate) fn b_ends_with(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("ends_with", &args, 2, span)?;
+pub(crate) fn b_ends_with(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
     let s = str_arg("ends_with", &args[0], span)?;
     let suf = str_arg("ends_with", &args[1], span)?;
-    Ok(VmValue::Bool(s.ends_with(suf.as_str())))
+    Ok(VmValue::Bool(s.ends_with(suf)))
 }
 
 /// 29: upper(s)
-pub(crate) fn b_upper(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("upper", &args, 1, span)?;
-    Ok(VmValue::Str(
-        str_arg("upper", &args[0], span)?.to_uppercase(),
-    ))
+pub(crate) fn b_upper(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    Ok(VmValue::str(str_arg("upper", &args[0], span)?.to_uppercase()))
 }
 
 /// 30: lower(s)
-pub(crate) fn b_lower(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("lower", &args, 1, span)?;
-    Ok(VmValue::Str(
-        str_arg("lower", &args[0], span)?.to_lowercase(),
-    ))
+pub(crate) fn b_lower(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    Ok(VmValue::str(str_arg("lower", &args[0], span)?.to_lowercase()))
 }
 
 /// 31: find(s, sub) → Int (-1 if not found)
-pub(crate) fn b_find(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("find", &args, 2, span)?;
+pub(crate) fn b_find(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    if let VmValue::Bytes(b) = &args[0] {
+        let at = find_bytes(b, data_arg("find", &args[1], span)?);
+        return Ok(VmValue::Int(at.map_or(-1, |i| i as i64)));
+    }
     let s = str_arg("find", &args[0], span)?;
     let sub = str_arg("find", &args[1], span)?;
-    let idx = s
-        .find(sub.as_str())
-        .map(|b| s[..b].chars().count() as i64)
-        .unwrap_or(-1);
+    let idx = s.find(sub).map(|b| s[..b].chars().count() as i64).unwrap_or(-1);
     Ok(VmValue::Int(idx))
 }
 
 /// 32: chars(s) → List of single-char strings
-pub(crate) fn b_chars(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("chars", &args, 1, span)?;
+pub(crate) fn b_chars(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
     let s = str_arg("chars", &args[0], span)?;
-    Ok(VmValue::List(Arc::new(
-        s.chars().map(|c| VmValue::Str(c.to_string())).collect(),
-    )))
+    Ok(VmValue::list(s.chars().map(|c| char_value(c.encode_utf8(&mut [0; 4]))).collect()))
 }
 
 /// 62: repeat(str, n)
-pub(crate) fn b_repeat(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("repeat", &args, 2, span)?;
+pub(crate) fn b_repeat(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
     let s = str_arg("repeat", &args[0], span)?;
     let n = int_of("repeat", &args[1], span)?;
     if n < 0 {
         return Err(RuntimeError::new("repeat: n은 음수가 될 수 없음", span));
     }
-    Ok(VmValue::Str(s.repeat(n as usize)))
+    Ok(VmValue::str(s.repeat(n as usize)))
 }
 
 /// 75: ord(str) → 첫 문자의 코드포인트
-pub(crate) fn b_ord(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("ord", &args, 1, span)?;
+pub(crate) fn b_ord(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
     let s = str_arg("ord", &args[0], span)?;
     match s.chars().next() {
         Some(c) => Ok(VmValue::Int(c as i64)),
@@ -216,20 +157,11 @@ pub(crate) fn b_ord(
 }
 
 /// 76: chr(int) → 한 문자 문자열
-pub(crate) fn b_chr(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
-    req_args("chr", &args, 1, span)?;
+pub(crate) fn b_chr(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
     let n = int_of("chr", &args[0], span)?;
     match u32::try_from(n).ok().and_then(char::from_u32) {
-        Some(c) => Ok(VmValue::Str(c.to_string())),
-        None => Err(RuntimeError::new(
-            format!("chr: 잘못된 코드포인트 {n}"),
-            span,
-        )),
+        Some(c) => Ok(char_value(c.encode_utf8(&mut [0; 4]))),
+        None => Err(RuntimeError::new(format!("chr: 잘못된 코드포인트 {n}"), span)),
     }
 }
 
@@ -341,17 +273,34 @@ pub fn apply_format(v: &VmValue, spec: &FormatSpec) -> Result<String, String> {
     };
     let mut body = match spec.ty {
         Some('f') | Some('%') => {
-            let x = as_f(v).ok_or_else(|| format!("'{}' 형식은 숫자 필요, {} 발견", spec.ty.unwrap_or('f'), v.type_name()))?;
+            let x = as_f(v)
+                .ok_or_else(|| format!("'{}' 형식은 숫자 필요, {} 발견", spec.ty.unwrap_or('f'), v.type_name()))?;
             let p = spec.precision.unwrap_or(6);
-            if spec.ty == Some('%') { format!("{:.*}%", p, x * 100.0) } else { format!("{x:.p$}") }
+            if spec.ty == Some('%') {
+                format!("{:.*}%", p, x * 100.0)
+            } else {
+                format!("{x:.p$}")
+            }
         }
         Some('d') => match v {
             VmValue::Int(n) => n.to_string(),
             other => return Err(format!("'d' 형식은 Int 필요, {} 발견", other.type_name())),
         },
         Some('x') | Some('b') => match v {
-            VmValue::Int(n) if *n >= 0 => if spec.ty == Some('x') { format!("{n:x}") } else { format!("{n:b}") },
-            VmValue::Int(n) => if spec.ty == Some('x') { format!("-{:x}", n.unsigned_abs()) } else { format!("-{:b}", n.unsigned_abs()) },
+            VmValue::Int(n) if *n >= 0 => {
+                if spec.ty == Some('x') {
+                    format!("{n:x}")
+                } else {
+                    format!("{n:b}")
+                }
+            }
+            VmValue::Int(n) => {
+                if spec.ty == Some('x') {
+                    format!("-{:x}", n.unsigned_abs())
+                } else {
+                    format!("-{:b}", n.unsigned_abs())
+                }
+            }
             other => return Err(format!("'{}' 형식은 Int 필요, {} 발견", spec.ty.unwrap_or('x'), other.type_name())),
         },
         _ => match (v, spec.precision) {
@@ -393,12 +342,7 @@ pub fn apply_format(v: &VmValue, spec: &FormatSpec) -> Result<String, String> {
 }
 
 /// 124: format(template, args...) — `{}` / `{:형식}` 자리에 인자를 차례로 넣는다. `{{` `}}`는 중괄호 글자.
-pub(crate) fn b_format(
-    _vm: &mut Vm,
-    args: Vec<VmValue>,
-    span: Span,
-    _stop_depth: usize,
-) -> Result<VmValue, RuntimeError> {
+pub(crate) fn b_format(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
     use crate::runtime::kind;
     let Some(first) = args.first() else {
         return Err(RuntimeError::new("format(): 형식 문자열 필요", span).with_kind(kind::ARGUMENT));
@@ -412,11 +356,20 @@ pub(crate) fn b_format(
     let verr = |m: String| RuntimeError::new(format!("format(): {m}"), span).with_kind(kind::VALUE);
     while i < c.len() {
         match c[i] {
-            '{' if c.get(i + 1) == Some(&'{') => { out.push('{'); i += 2; }
-            '}' if c.get(i + 1) == Some(&'}') => { out.push('}'); i += 2; }
+            '{' if c.get(i + 1) == Some(&'{') => {
+                out.push('{');
+                i += 2;
+            }
+            '}' if c.get(i + 1) == Some(&'}') => {
+                out.push('}');
+                i += 2;
+            }
             '}' => return Err(verr("짝 없는 '}' — 글자 중괄호는 '}}'".into())),
             '{' => {
-                let close = c[i..].iter().position(|&x| x == '}').map(|p| i + p)
+                let close = c[i..]
+                    .iter()
+                    .position(|&x| x == '}')
+                    .map(|p| i + p)
                     .ok_or_else(|| verr("'{' 가 닫히지 않음".into()))?;
                 let inner: String = c[i + 1..close].iter().collect();
                 let spec_src = match inner.strip_prefix(':') {
@@ -434,13 +387,18 @@ pub(crate) fn b_format(
                 next += 1;
                 i = close + 1;
             }
-            ch => { out.push(ch); i += 1; }
+            ch => {
+                out.push(ch);
+                i += 1;
+            }
         }
     }
     if next != vals.len() {
         return Err(RuntimeError::new(
-            format!("format(): 인자 {}개 중 {}개만 사용됨 (자리 표시 수와 맞춰야 함)", vals.len(), next), span)
-            .with_kind(kind::ARGUMENT));
+            format!("format(): 인자 {}개 중 {}개만 사용됨 (자리 표시 수와 맞춰야 함)", vals.len(), next),
+            span,
+        )
+        .with_kind(kind::ARGUMENT));
     }
-    Ok(VmValue::Str(out))
+    Ok(VmValue::str(out))
 }

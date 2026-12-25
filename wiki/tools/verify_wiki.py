@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""위키 문서의 bang 코드 블록을 실제로 실행해 적힌 출력과 비교한다.
+"""위키와 docs/TUTORIAL.md·docs/WHY.md의 bang 코드 블록을 실제로 실행해 적힌 출력과 비교한다.
 
 규칙 (페이지마다 임시 디렉터리 하나를 쓰고, 블록을 위에서 아래로 처리):
   ```bang                 실행한다. exit 0이어야 한다.
@@ -16,10 +16,14 @@ import re
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BANG = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(
     os.path.dirname(ROOT), "target", "release", "bang")
+
+# 위키 밖에서 함께 확인하는 문서 (내부 링크 검사는 위키 페이지만)
+DOCS = ["../docs/TUTORIAL.md", "../docs/WHY.md"]
 
 FENCE = re.compile(r"^```(\w*)\s*$")
 MARK = re.compile(r"^<!--\s*(norun|check|file:\s*(\S+))\s*-->\s*$")
@@ -105,58 +109,60 @@ def check_links(pages):
     return bad
 
 
+def check_page(page):
+    """(실행한 블록 수, 실패 설명 목록). 페이지마다 임시 디렉터리가 따로라 나란히 돌려도 된다."""
+    ran, bad = 0, []
+    with open(os.path.join(ROOT, page), encoding="utf-8") as fh:
+        bl = blocks(fh.read().split("\n"))
+    with tempfile.TemporaryDirectory() as tmp:
+        k = 0
+        while k < len(bl):
+            lang, body, start, mark, _ = bl[k]
+            expect = None
+            if k + 1 < len(bl) and bl[k + 1][0] == "text" and bl[k + 1][4]:
+                expect = (bl[k + 1][4], bl[k + 1][1])
+            if lang != "bang" or mark == "norun":
+                k += 1
+                continue
+            name = mark.split(":", 1)[1].strip() if mark and mark.startswith("file:") else "snippet.bang"
+            path = os.path.join(tmp, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(body)
+            if name != "snippet.bang":
+                k += 1
+                continue
+            where = f"{page}:{start}"
+            ran += 1
+            if mark == "check":
+                r = run([BANG, "check", name], tmp)
+                if r.returncode != 0:
+                    bad.append(f"FAIL(check) {where}\n{r.stdout}{r.stderr}")
+                k += 1
+                continue
+            r = run([BANG, "run", name], tmp)
+            if expect and expect[0] == "에러 출력:":
+                if r.stderr != expect[1]:
+                    bad.append(f"FAIL(stderr) {where}\n--- 기대\n{expect[1]}--- 실제\n{r.stderr}")
+            elif r.returncode != 0:
+                bad.append(f"FAIL(exit {r.returncode}) {where}\n{r.stdout}{r.stderr}")
+            elif expect and r.stdout != expect[1]:
+                bad.append(f"FAIL(stdout) {where}\n--- 기대\n{expect[1]}--- 실제\n{r.stdout}")
+            k += 2 if expect else 1
+    return ran, bad
+
+
 def main():
     pages = sorted(p for p in os.listdir(ROOT) if p.endswith(".md"))
     failures = check_links(pages)
-    ran = 0
-    for page in pages:
-        with open(os.path.join(ROOT, page), encoding="utf-8") as fh:
-            lines = fh.read().split("\n")
-        bl = blocks(lines)
-        with tempfile.TemporaryDirectory() as tmp:
-            k = 0
-            while k < len(bl):
-                lang, body, start, mark, _ = bl[k]
-                expect = None
-                if k + 1 < len(bl) and bl[k + 1][0] == "text" and bl[k + 1][4]:
-                    expect = (bl[k + 1][4], bl[k + 1][1])
-                if lang != "bang" or mark == "norun":
-                    k += 1
-                    continue
-                if mark and mark.startswith("file:"):
-                    name = mark.split(":", 1)[1].strip()
-                    os.makedirs(os.path.dirname(os.path.join(tmp, name)) or tmp, exist_ok=True)
-                    with open(os.path.join(tmp, name), "w", encoding="utf-8") as fh:
-                        fh.write(body)
-                    k += 1
-                    continue
-                src = os.path.join(tmp, "snippet.bang")
-                with open(src, "w", encoding="utf-8") as fh:
-                    fh.write(body)
-                where = f"{page}:{start}"
-                ran += 1
-                if mark == "check":
-                    r = run([BANG, "check", "snippet.bang"], tmp)
-                    if r.returncode != 0:
-                        failures += 1
-                        print(f"FAIL(check) {where}\n{r.stdout}{r.stderr}")
-                    k += 1
-                    continue
-                r = run([BANG, "run", "snippet.bang"], tmp)
-                if expect and expect[0] == "에러 출력:":
-                    if r.stderr != expect[1]:
-                        failures += 1
-                        print(f"FAIL(stderr) {where}\n--- 기대\n{expect[1]}--- 실제\n{r.stderr}")
-                    k += 2
-                    continue
-                if r.returncode != 0:
-                    failures += 1
-                    print(f"FAIL(exit {r.returncode}) {where}\n{r.stdout}{r.stderr}")
-                elif expect and r.stdout != expect[1]:
-                    failures += 1
-                    print(f"FAIL(stdout) {where}\n--- 기대\n{expect[1]}--- 실제\n{r.stdout}")
-                k += 2 if expect else 1
-    print(f"{ran}개 블록 실행, 실패 {failures}개")
+    total = 0
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for ran, bad in pool.map(check_page, pages + DOCS):
+            total += ran
+            failures += len(bad)
+            for b in bad:
+                print(b)
+    print(f"{total}개 블록 실행, 실패 {failures}개")
     sys.exit(1 if failures else 0)
 
 

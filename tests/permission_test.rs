@@ -58,14 +58,13 @@ fn run_in(dir: &Path, args: &[&str], src: &str) -> (i32, String, String) {
     let mut dirs = vec![bin_dir.to_path_buf()];
     dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
     let path = std::env::join_paths(dirs).expect("PATH 구성");
-    let out = Command::new(BANG)
-        .args(args)
-        .arg("probe.bang")
-        .current_dir(dir)
-        .env("PATH", path)
-        .output()
-        .expect("실행 실패");
-    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    let out =
+        Command::new(BANG).args(args).arg("probe.bang").current_dir(dir).env("PATH", path).output().expect("실행 실패");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
 }
 
 #[cfg(unix)]
@@ -104,7 +103,14 @@ fn selective_allow_lists() {
     let d = workdir();
     let (code, out, err) = run_in(
         &d,
-        &["run", "--allow-read=data", "--allow-write=out", "--allow-env=HOME", "--allow-run=bang", "--allow-net=127.0.0.1"],
+        &[
+            "run",
+            "--allow-read=data",
+            "--allow-write=out",
+            "--allow-env=HOME",
+            "--allow-run=bang",
+            "--allow-net=127.0.0.1",
+        ],
         PROBE,
     );
     assert_eq!(code, 0, "{err}");
@@ -165,7 +171,8 @@ fn bad_flag_is_rejected() {
 #[test]
 fn bang_test_accepts_permission_flags() {
     let d = workdir();
-    fs::write(d.join("sec_test.bang"), "fn test_reads() {\n    assert_eq(read_file(\"data/a.txt\"), \"hi\")\n}\n").unwrap();
+    fs::write(d.join("sec_test.bang"), "fn test_reads() {\n    assert_eq(read_file(\"data/a.txt\"), \"hi\")\n}\n")
+        .unwrap();
     let run = |flags: &[&str]| {
         Command::new(BANG).arg("test").args(flags).arg("sec_test.bang").current_dir(&d).output().expect("실행 실패")
     };
@@ -174,5 +181,16 @@ fn bang_test_accepts_permission_flags() {
     assert!(String::from_utf8_lossy(&denied.stdout).contains("권한 없음"));
     let allowed = run(&["--allow-read=data"]);
     assert!(allowed.status.success(), "{}", String::from_utf8_lossy(&allowed.stdout));
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// 서버를 띄우지 못하면 std/http의 with_server가 멈추지 않고 그 까닭을 던진다 (Phase 75).
+#[test]
+fn with_server_reports_why_it_could_not_listen() {
+    let d = workdir();
+    let src = "let http = import(\"std/http\")\ntry { http.with_server(_ => \"x\", url => print(url)) } catch e { print(e.kind) }\n";
+    fs::write(d.join("s.bang"), src).unwrap();
+    let out = Command::new(BANG).args(["--sandbox", "s.bang"]).current_dir(&d).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "permission\n", "{}", String::from_utf8_lossy(&out.stderr));
     let _ = fs::remove_dir_all(&d);
 }

@@ -1,0 +1,71 @@
+// std/log — 수준이 있는 기록. stderr에 한 줄씩 쓴다.
+//
+//   let log = import("std/log")
+//   log.info("서버 시작", {port: 8080})
+//   let l = log.with({request_id: id})      // 모든 줄에 붙는 항목
+//   l.warn("느린 요청", {ms: 1200})
+//
+// 환경 변수: LOG_LEVEL = debug | info(기본) | warn | error | off, LOG_FORMAT = text(기본) | json
+
+// 수준과 그 순서
+let LEVELS = {debug: 0, info: 1, warn: 2, error: 3, off: 4}
+
+// 권한 모드에서 환경 변수를 읽지 못하면 기본값을 쓴다.
+fn _setting(name, default) {
+    try {
+        return env_get(name, default)
+    } catch _e {
+        return default
+    }
+}
+
+let _threshold = get(LEVELS, _setting("LOG_LEVEL", "info").lower(), 1)
+let _as_json = _setting("LOG_FORMAT", "text").lower() == "json"
+
+// JSON으로 바꿀 수 없는 값(함수 등)은 글로 바꾼다 — 기록하다가 프로그램이 멈추지 않게.
+fn _plain(v) {
+    try {
+        json_stringify(v)
+        return v
+    } catch _e {
+        return str(v)
+    }
+}
+
+fn _write(level, message, fields) {
+    if LEVELS[level] < _threshold { return nil }
+    let now = now_ms()
+    let ms = format(".{:03}Z", now % 1000)
+    if _as_json {
+        let line = {time: format_time(now, "%Y-%m-%dT%H:%M:%S") + ms, level: level, message: str(message)}
+        for k, v in fields { line[k] = _plain(v) }
+        print_err(json_stringify(line))
+        return nil
+    }
+    let text = f"{format_time(now)}{ms[:4]} {upper(level):<5} {message}"
+    for k, v in fields {
+        let shown = if type(v) == "Str" and not regex_match(v, "[\\s\"=]") and v != "" { v } else { json_stringify(_plain(v)) }
+        text += f" {k}={shown}"
+    }
+    print_err(text)
+}
+
+// 모든 줄에 fields가 붙는 기록기
+fn with(fields: map) {
+    return {
+        debug: fn(message, more: map = {}) { _write("debug", message, {...fields, ...more}) },
+        info: fn(message, more: map = {}) { _write("info", message, {...fields, ...more}) },
+        warn: fn(message, more: map = {}) { _write("warn", message, {...fields, ...more}) },
+        error: fn(message, more: map = {}) { _write("error", message, {...fields, ...more}) },
+        with: fn(more: map) { return with({...fields, ...more}) }
+    }
+}
+
+// 개발할 때만 볼 것. LOG_LEVEL=debug일 때 쓴다.
+fn debug(message, fields: map = {}) { _write("debug", message, fields) }
+// 평소에 남길 일
+fn info(message, fields: map = {}) { _write("info", message, fields) }
+// 아직 되지만 살펴볼 일
+fn warn(message, fields: map = {}) { _write("warn", message, fields) }
+// 실패한 일
+fn error(message, fields: map = {}) { _write("error", message, fields) }

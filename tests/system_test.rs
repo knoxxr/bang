@@ -152,10 +152,7 @@ fn test_sleep_in_spawn_does_not_block_other_tasks() {
     );
     let elapsed = start.elapsed();
     assert_eq!(out, "496\n");
-    assert!(
-        elapsed < Duration::from_secs(4),
-        "sleep이 다른 작업을 막음: {elapsed:?} (순차 ≈ 9.6s)"
-    );
+    assert!(elapsed < Duration::from_secs(4), "sleep이 다른 작업을 막음: {elapsed:?} (순차 ≈ 9.6s)");
 }
 
 // ── 파일 조작 ───────────────────────────────────────────────────────────────
@@ -196,10 +193,7 @@ fn test_file_ops_errors_are_catchable() {
          try {{ file_append(d + \"/no/such/dir/f.txt\", \"x\") }} catch e {{ print(\"append-bad\") }}"
     ));
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(
-        out,
-        "rm-missing\nrm-dir\nmv-missing\nmkdir-over-file\nappend-bad\n"
-    );
+    assert_eq!(out, "rm-missing\nrm-dir\nmv-missing\nmkdir-over-file\nappend-bad\n");
 }
 
 // ── 채널: 참조 타입 송신은 에러 (이전: 조용히 Nil) ──────────────────────────

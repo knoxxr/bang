@@ -68,26 +68,33 @@ pub enum TokenKind {
     Try,
     Catch,
     Throw,
+    Match,
 
     // === 연산자 ===
-    Plus,    // +
-    Minus,   // -
-    Star,    // *
-    Slash,   // /
-    Percent, // %
-    EqEq,    // ==
-    BangEq,  // !=
-    Lt,      // <
-    LtEq,    // <=
-    Gt,      // >
-    GtEq,    // >=
-    Eq,      // =
-    Arrow,   // ->
+    Plus,      // +
+    Minus,     // -
+    Star,      // *
+    Slash,     // /
+    Percent,   // %
+    EqEq,      // ==
+    BangEq,    // !=
+    Lt,        // <
+    LtEq,      // <=
+    Gt,        // >
+    GtEq,      // >=
+    Eq,        // =
+    Arrow,     // ->
     PlusEq,    // +=
     MinusEq,   // -=
     StarEq,    // *=
     SlashEq,   // /=
     PercentEq, // %=
+    FatArrow,  // =>
+    Question,  // ?   (타입 `T?`, 선택 필드 `이름?:`)
+    QDot,      // ?.
+    QQ,        // ??
+    Pipe,      // |   (타입 합집합, 패턴 갈래)
+    Ellipsis,  // ...
 
     // === 구두점 ===
     LParen,   // (
@@ -127,73 +134,97 @@ impl TokenKind {
             "try" => Some(TokenKind::Try),
             "catch" => Some(TokenKind::Catch),
             "throw" => Some(TokenKind::Throw),
+            "match" => Some(TokenKind::Match),
             "true" => Some(TokenKind::True),
             "false" => Some(TokenKind::False),
             "nil" => Some(TokenKind::Nil),
             _ => None,
         }
     }
+
+    /// 키워드면 그 철자 — `m.match`, `{in: 1}`처럼 이름 자리에 온 키워드를 이름으로 받을 때 쓴다.
+    pub fn keyword(&self) -> Option<&'static str> {
+        Some(match self {
+            TokenKind::Let => "let",
+            TokenKind::Fn => "fn",
+            TokenKind::If => "if",
+            TokenKind::Else => "else",
+            TokenKind::While => "while",
+            TokenKind::For => "for",
+            TokenKind::In => "in",
+            TokenKind::Return => "return",
+            TokenKind::Spawn => "spawn",
+            TokenKind::Parallel => "parallel",
+            TokenKind::And => "and",
+            TokenKind::Or => "or",
+            TokenKind::Not => "not",
+            TokenKind::Break => "break",
+            TokenKind::Continue => "continue",
+            TokenKind::Try => "try",
+            TokenKind::Catch => "catch",
+            TokenKind::Throw => "throw",
+            TokenKind::Match => "match",
+            TokenKind::True => "true",
+            TokenKind::False => "false",
+            TokenKind::Nil => "nil",
+            _ => return None,
+        })
+    }
 }
 
+/// 오류 메시지에 보이는 모습 — 소스에 적힌 철자 그대로 (문자열은 따옴표까지, 긴 것은 앞부분만).
 impl fmt::Display for TokenKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            TokenKind::Int(n) => write!(f, "Int({n})"),
-            TokenKind::Float(n) => write!(f, "Float({n})"),
-            TokenKind::Str(s) => write!(f, "Str({s:?})"),
-            TokenKind::FStr(parts) => write!(f, "FStr({} parts)", parts.len()),
-            TokenKind::True => write!(f, "True"),
-            TokenKind::False => write!(f, "False"),
-            TokenKind::Nil => write!(f, "Nil"),
-            TokenKind::Ident(s) => write!(f, "Ident({s})"),
-            TokenKind::Let => write!(f, "Let"),
-            TokenKind::Fn => write!(f, "Fn"),
-            TokenKind::If => write!(f, "If"),
-            TokenKind::Else => write!(f, "Else"),
-            TokenKind::While => write!(f, "While"),
-            TokenKind::For => write!(f, "For"),
-            TokenKind::In => write!(f, "In"),
-            TokenKind::Return => write!(f, "Return"),
-            TokenKind::Spawn => write!(f, "Spawn"),
-            TokenKind::Parallel => write!(f, "Parallel"),
-            TokenKind::And => write!(f, "And"),
-            TokenKind::Or => write!(f, "Or"),
-            TokenKind::Not => write!(f, "Not"),
-            TokenKind::Break => write!(f, "Break"),
-            TokenKind::Continue => write!(f, "Continue"),
-            TokenKind::Try => write!(f, "Try"),
-            TokenKind::Catch => write!(f, "Catch"),
-            TokenKind::Throw => write!(f, "Throw"),
-            TokenKind::Plus => write!(f, "+"),
-            TokenKind::Minus => write!(f, "-"),
-            TokenKind::Arrow => write!(f, "->"),
-            TokenKind::PlusEq => write!(f, "+="),
-            TokenKind::MinusEq => write!(f, "-="),
-            TokenKind::StarEq => write!(f, "*="),
-            TokenKind::SlashEq => write!(f, "/="),
-            TokenKind::PercentEq => write!(f, "%="),
-            TokenKind::Star => write!(f, "*"),
-            TokenKind::Slash => write!(f, "/"),
-            TokenKind::Percent => write!(f, "%"),
-            TokenKind::EqEq => write!(f, "=="),
-            TokenKind::BangEq => write!(f, "!="),
-            TokenKind::Lt => write!(f, "<"),
-            TokenKind::LtEq => write!(f, "<="),
-            TokenKind::Gt => write!(f, ">"),
-            TokenKind::GtEq => write!(f, ">="),
-            TokenKind::Eq => write!(f, "="),
-            TokenKind::LParen => write!(f, "("),
-            TokenKind::RParen => write!(f, ")"),
-            TokenKind::LBrace => write!(f, "{{"),
-            TokenKind::RBrace => write!(f, "}}"),
-            TokenKind::LBracket => write!(f, "["),
-            TokenKind::RBracket => write!(f, "]"),
-            TokenKind::Comma => write!(f, ","),
-            TokenKind::Dot => write!(f, "."),
-            TokenKind::Colon => write!(f, ":"),
-            TokenKind::Newline => write!(f, "Newline"),
-            TokenKind::Eof => write!(f, "Eof"),
+        if let Some(k) = self.keyword() {
+            return f.write_str(k);
         }
+        f.write_str(match self {
+            TokenKind::Int(n) => return write!(f, "{n}"),
+            TokenKind::Float(n) => return write!(f, "{n:?}"),
+            TokenKind::Str(s) => {
+                let more = if s.chars().nth(20).is_some() { "…" } else { "" };
+                return write!(f, "{:?}", s.chars().take(20).collect::<String>() + more);
+            }
+            TokenKind::Ident(s) => s,
+            TokenKind::FStr(_) => "f\"…\"",
+            TokenKind::FatArrow => "=>",
+            TokenKind::Question => "?",
+            TokenKind::QDot => "?.",
+            TokenKind::QQ => "??",
+            TokenKind::Pipe => "|",
+            TokenKind::Ellipsis => "...",
+            TokenKind::Plus => "+",
+            TokenKind::Minus => "-",
+            TokenKind::Arrow => "->",
+            TokenKind::PlusEq => "+=",
+            TokenKind::MinusEq => "-=",
+            TokenKind::StarEq => "*=",
+            TokenKind::SlashEq => "/=",
+            TokenKind::PercentEq => "%=",
+            TokenKind::Star => "*",
+            TokenKind::Slash => "/",
+            TokenKind::Percent => "%",
+            TokenKind::EqEq => "==",
+            TokenKind::BangEq => "!=",
+            TokenKind::Lt => "<",
+            TokenKind::LtEq => "<=",
+            TokenKind::Gt => ">",
+            TokenKind::GtEq => ">=",
+            TokenKind::Eq => "=",
+            TokenKind::LParen => "(",
+            TokenKind::RParen => ")",
+            TokenKind::LBrace => "{",
+            TokenKind::RBrace => "}",
+            TokenKind::LBracket => "[",
+            TokenKind::RBracket => "]",
+            TokenKind::Comma => ",",
+            TokenKind::Dot => ".",
+            TokenKind::Colon => ":",
+            TokenKind::Newline => "줄 끝",
+            TokenKind::Eof => "파일 끝",
+            // 나머지는 키워드다 (위에서 돌아감)
+            _ => "",
+        })
     }
 }
 
@@ -202,11 +233,15 @@ impl fmt::Display for TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
+    /// 바로 윗줄(들)에 홀로 있는 `//` 주석 — 함수·타입·필드·매개변수의 설명이 된다 (Phase 68)
+    pub doc: Option<Box<str>>,
+    /// 같은 줄에서 바로 뒤에 붙은 `//` 주석 — 필드·매개변수의 설명이 된다 (Phase 71)
+    pub tail: Option<Box<str>>,
 }
 
 impl Token {
     pub fn new(kind: TokenKind, span: Span) -> Self {
-        Self { kind, span }
+        Self { kind, span, doc: None, tail: None }
     }
 }
 

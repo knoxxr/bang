@@ -1,0 +1,6 @@
+body { font: 16px/1.6 system-ui, sans-serif; margin: 0; }
+main { max-width: 42rem; margin: 2rem auto; padding: 0 1rem; }
+input, button { font: inherit; padding: .3rem .5rem; }
+li { margin: .4rem 0; }
+.tag { font-size: .85em; background: #eef; border-radius: .3rem; padding: 0 .4rem; text-decoration: none; }
+.bad { color: #b00; }

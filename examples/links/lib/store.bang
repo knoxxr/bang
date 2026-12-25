@@ -1,0 +1,109 @@
+// 링크 저장소 — SQLite에 링크와 태그를 담는다.
+
+// 저장된 링크
+type Link = {
+    id: int,
+    url: str,
+    title: str,
+    tags: list[str],
+    status: int?, // 마지막으로 확인한 HTTP 상태 (확인 전이면 nil, 연결되지 않으면 0)
+    created: int,
+}
+
+// 새로 넣을 링크
+type NewLink = {
+    url: str,
+    title?: str?, // 없으면 호스트 이름
+    tags?: list[str],
+}
+
+let MIGRATIONS = [
+    """
+        CREATE TABLE links (
+            id INTEGER PRIMARY KEY,
+            url TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            status INTEGER,
+            created INTEGER NOT NULL
+        );
+        CREATE TABLE tags (
+            link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            PRIMARY KEY (link_id, name)
+        );
+    """,
+    "CREATE INDEX tags_by_name ON tags(name)",
+]
+
+// 데이터베이스를 열고 필요한 표를 만든다.
+fn open(path: str) {
+    let db = db_open(path)
+    let version = db_query(db, "PRAGMA user_version")[0].user_version
+    for i, sql in enumerate(MIGRATIONS) {
+        if i < version { continue }
+        db_transaction(db, fn() {
+            db_exec(db, sql)
+            db_exec(db, f"PRAGMA user_version = {i + 1}")
+        })
+    }
+    return db
+}
+
+// 링크를 넣는다. 이미 있는 주소면 태그만 더한다.
+fn add(db, link: NewLink) -> Link {
+    let parts = url_parse(link.url)
+    if parts.scheme not in ["http", "https"] { throw {kind: "invalid", message: f"http 주소가 아닙니다: {link.url}"} }
+    return db_transaction(db, fn() {
+        db_exec(
+            db,
+            "INSERT INTO links (url, title, created) VALUES (?, ?, ?) ON CONFLICT (url) DO NOTHING",
+            [link.url, link?.title ?? parts.host, now_ms()],
+        )
+        let id = db_query(db, "SELECT id FROM links WHERE url = ?", [link.url])[0].id
+        for tag in link?.tags ?? [] {
+            db_exec(db, "INSERT OR IGNORE INTO tags VALUES (?, ?)", [id, tag.trim().lower()])
+        }
+        return find(db, id)
+    })
+}
+
+fn _with_tags(db, rows: list) -> list[Link] {
+    let tags = {}
+    let ids = json_stringify(rows.map(r => r.id))
+    for {link_id, name} in db_query(db, """
+        SELECT link_id, name FROM tags WHERE link_id IN (SELECT value FROM json_each(?)) ORDER BY name
+    """, [ids]) {
+        tags[link_id] = [...get(tags, link_id, []), name]
+    }
+    return rows.map(r => {...r, tags: get(tags, r.id, [])})
+}
+
+// 번호로 찾는다. 없으면 nil.
+fn find(db, id: int) -> Link? {
+    let rows = db_query(db, "SELECT * FROM links WHERE id = ?", [id])
+    return if rows { _with_tags(db, rows)[0] } else { nil }
+}
+
+// 최근 것부터. 글과 태그로 거른다.
+fn search(db, text = "", tag: str? = nil, limit = 50) -> list[Link] {
+    let rows = db_query(db, """
+        SELECT * FROM links
+        WHERE (url LIKE :text OR title LIKE :text)
+          AND (:tag IS NULL OR id IN (SELECT link_id FROM tags WHERE name = :tag))
+        ORDER BY created DESC, id DESC LIMIT :limit
+    """, {text: f"%{text}%", tag, limit})
+    return _with_tags(db, rows)
+}
+
+fn remove(db, id: int) -> bool {
+    return db_exec(db, "DELETE FROM links WHERE id = ?", [id]).changes == 1
+}
+
+fn set_status(db, id: int, status: int) {
+    db_exec(db, "UPDATE links SET status = ? WHERE id = ?", [status, id])
+}
+
+// 태그마다 링크가 몇 개인지, 많은 것부터.
+fn tag_counts(db) -> list[{name: str, count: int}] {
+    return db_query(db, "SELECT name, count(*) AS count FROM tags GROUP BY name ORDER BY count DESC, name")
+}

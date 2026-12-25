@@ -36,3 +36,15 @@ b.tar.gz gz true
 1,
 
 3 -4 3.0 3.5 4.0
+{"type":"object","properties":{"id":{"type":"integer"},"tag":{"type":"string","enum":["a","b"]}},"required":["id"],"additionalProperties":false,"description":"타입 (Phase 68)"} {id: 1}
+type 타입 불일치: "a" | "b" 기대, "c" 받음 (Snap.tag)
+{"name":"snap","doc":null,"params":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer","default":2}},"required":["x"],"additionalProperties":false},"rest":null,"returns":{"type":"object","properties":{"id":{"type":"integer"},"tag":{"type":"string","enum":["a","b"]}},"required":["id"],"additionalProperties":false,"description":"타입 (Phase 68)"}}
+[[a1, a, 1], [b2, b, 2]] [a, b] a\.b
+a9993e364706816aba3e25717850c26c9cd0d89d 03b6c9582f223fddef02baad0cd5a270
+aGk/ hi? a%20b a b
+{"scheme":"http","host":"h","port":80,"path":"/p","query":{"q":"1"},"fragment":null} 4 36
+1798156800000 09:00 {b: 2}
+{value: nil, output: 모음
+} true
+io
+[a, b=c] [<bytes 1: 61>, <bytes 1: 62>] true

@@ -46,41 +46,90 @@ fn expected_from_header(source: &str) -> Option<Vec<String>> {
 /// (Phase 44 전에는 트리 워킹 인터프리터 출력과 비교했다 — 인터프리터 제거 후 주석이 정답지)
 fn diff_file(name: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(name);
-    let source = fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{name}: 파일 읽기 실패: {e}"))
-        .replace("\r\n", "\n");
-    let expected = expected_from_header(&source)
-        .unwrap_or_else(|| panic!("{name}: '// 기대 출력:' 주석이 없음"));
+    let source =
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: 파일 읽기 실패: {e}")).replace("\r\n", "\n");
+    let expected = expected_from_header(&source).unwrap_or_else(|| panic!("{name}: '// 기대 출력:' 주석이 없음"));
     let vm_out = run_vm(&source);
-    assert_eq!(
-        vm_out, expected,
-        "{name}: VM 출력이 기대 출력 주석과 다름\nVM: {vm_out:?}\n기대: {expected:?}"
-    );
+    assert_eq!(vm_out, expected, "{name}: VM 출력이 기대 출력 주석과 다름\nVM: {vm_out:?}\n기대: {expected:?}");
 }
 
 // ============================================================================
 // 12개 예제 — 기대 출력 주석 검증
 // ============================================================================
 
-#[test] fn test_vm_hello()          { diff_file("hello.bang"); }
-#[test] fn test_vm_fibonacci()      { diff_file("fibonacci.bang"); }
-#[test] fn test_vm_recursion()      { diff_file("recursion.bang"); }
-#[test] fn test_vm_closures()       { diff_file("closures.bang"); }
-#[test] fn test_vm_higher_order()   { diff_file("higher_order.bang"); }
-#[test] fn test_vm_conditionals()   { diff_file("conditionals.bang"); }
-#[test] fn test_vm_list_traversal() { diff_file("list_traversal.bang"); }
-#[test] fn test_vm_map_usage()      { diff_file("map_usage.bang"); }
-#[test] fn test_vm_string_ops()     { diff_file("string_ops.bang"); }
-#[test] fn test_vm_spawn_basic()    { diff_file("spawn_basic.bang"); }
-#[test] fn test_vm_parallel_block() { diff_file("parallel_block.bang"); }
-#[test] fn test_vm_channels()       { diff_file("channels.bang"); }
+#[test]
+fn test_vm_hello() {
+    diff_file("hello.bang");
+}
+#[test]
+fn test_vm_fibonacci() {
+    diff_file("fibonacci.bang");
+}
+#[test]
+fn test_vm_recursion() {
+    diff_file("recursion.bang");
+}
+#[test]
+fn test_vm_closures() {
+    diff_file("closures.bang");
+}
+#[test]
+fn test_vm_higher_order() {
+    diff_file("higher_order.bang");
+}
+#[test]
+fn test_vm_conditionals() {
+    diff_file("conditionals.bang");
+}
+#[test]
+fn test_vm_list_traversal() {
+    diff_file("list_traversal.bang");
+}
+#[test]
+fn test_vm_map_usage() {
+    diff_file("map_usage.bang");
+}
+#[test]
+fn test_vm_string_ops() {
+    diff_file("string_ops.bang");
+}
+#[test]
+fn test_vm_spawn_basic() {
+    diff_file("spawn_basic.bang");
+}
+#[test]
+fn test_vm_parallel_block() {
+    diff_file("parallel_block.bang");
+}
+#[test]
+fn test_vm_channels() {
+    diff_file("channels.bang");
+}
 // 기대 출력 주석이 있는데 빠져 있던 예제들 (Phase 48에서 추가)
-#[test] fn test_vm_error_handling()  { diff_file("error_handling.bang"); }
-#[test] fn test_vm_type_hints()      { diff_file("type_hints.bang"); }
-#[test] fn test_vm_json_demo()       { diff_file("json_demo.bang"); }
-#[test] fn test_vm_regex_demo()      { diff_file("regex_demo.bang"); }
-#[test] fn test_vm_concurrency_demo() { diff_file("concurrency_demo.bang"); }
-#[test] fn test_vm_event_loop()      { diff_file("event_loop.bang"); }
+#[test]
+fn test_vm_error_handling() {
+    diff_file("error_handling.bang");
+}
+#[test]
+fn test_vm_type_hints() {
+    diff_file("type_hints.bang");
+}
+#[test]
+fn test_vm_json_demo() {
+    diff_file("json_demo.bang");
+}
+#[test]
+fn test_vm_regex_demo() {
+    diff_file("regex_demo.bang");
+}
+#[test]
+fn test_vm_concurrency_demo() {
+    diff_file("concurrency_demo.bang");
+}
+#[test]
+fn test_vm_event_loop() {
+    diff_file("event_loop.bang");
+}
 
 // ============================================================================
 // VM 단위 테스트
@@ -120,20 +169,17 @@ fn test_vm_let_and_print() {
 
 #[test]
 fn test_vm_if_else() {
-    assert_eq!(run_vm("let x = 5\nif x > 3 { print(\"big\") } else { print(\"small\") }"),
-               vec!["big"]);
+    assert_eq!(run_vm("let x = 5\nif x > 3 { print(\"big\") } else { print(\"small\") }"), vec!["big"]);
 }
 
 #[test]
 fn test_vm_while_loop() {
-    assert_eq!(run_vm("let i = 0\nwhile i < 3 { print(i)\ni = i + 1 }"),
-               vec!["0", "1", "2"]);
+    assert_eq!(run_vm("let i = 0\nwhile i < 3 { print(i)\ni = i + 1 }"), vec!["0", "1", "2"]);
 }
 
 #[test]
 fn test_vm_for_loop() {
-    assert_eq!(run_vm("for x in [10, 20, 30] { print(x) }"),
-               vec!["10", "20", "30"]);
+    assert_eq!(run_vm("for x in [10, 20, 30] { print(x) }"), vec!["10", "20", "30"]);
 }
 
 #[test]
@@ -181,16 +227,16 @@ fn test_vm_map_access() {
 
 #[test]
 fn test_vm_builtins() {
-    assert_eq!(run_vm("print(str(42))"),    vec!["42"]);
-    assert_eq!(run_vm("print(int(3.7))"),   vec!["3"]);
+    assert_eq!(run_vm("print(str(42))"), vec!["42"]);
+    assert_eq!(run_vm("print(int(3.7))"), vec!["3"]);
     assert_eq!(run_vm("print(len([1,2]))"), vec!["2"]);
-    assert_eq!(run_vm("print(type(42))"),   vec!["Int"]);
+    assert_eq!(run_vm("print(type(42))"), vec!["Int"]);
 }
 
 #[test]
 fn test_vm_range() {
-    assert_eq!(run_vm("print(range(3))"),    vec!["[0, 1, 2]"]);
-    assert_eq!(run_vm("print(range(1,4))"),  vec!["[1, 2, 3]"]);
+    assert_eq!(run_vm("print(range(3))"), vec!["[0, 1, 2]"]);
+    assert_eq!(run_vm("print(range(1,4))"), vec!["[1, 2, 3]"]);
 }
 
 #[test]
@@ -769,10 +815,10 @@ try { print(sum([max, 1])) } catch e { print("sum") }
 try { print(gcd(min, min)) } catch e { print("gcd") }
 print(max + 0)
 "#;
-    assert_eq!(run_vm(src), vec![
-        "add", "sub", "mul", "div", "mod", "neg", "abs", "sum", "gcd",
-        "9223372036854775807",
-    ]);
+    assert_eq!(
+        run_vm(src),
+        vec!["add", "sub", "mul", "div", "mod", "neg", "abs", "sum", "gcd", "9223372036854775807",]
+    );
 }
 
 #[test]
@@ -806,9 +852,7 @@ fn test_vm_deep_json_nesting_catchable() {
 #[test]
 fn test_vm_deep_regex_group_nesting_catchable() {
     let pat = format!("{}x{}", "(".repeat(5000), ")".repeat(5000));
-    let src = format!(
-        "try {{\n regex_match(\"x\", \"{pat}\")\n}} catch e {{\n print(\"caught\")\n}}"
-    );
+    let src = format!("try {{\n regex_match(\"x\", \"{pat}\")\n}} catch e {{\n print(\"caught\")\n}}");
     assert_eq!(run_vm(&src), vec!["caught"]);
 }
 
@@ -911,7 +955,12 @@ fn test_vm_compound_assign_path_evaluates_key_once() {
     let src = "let calls = 0\nfn k() {\n calls += 1\n return \"a\"\n}\nlet m = {\"a\": 1, \"b\": [1, 2]}\nm[k()] += 10\nm.b[-1] *= 7\nprint(m)\nprint(calls)\ntry { m[\"zz\"] += 1 } catch e { print(e.message) }\nprint(m)";
     assert_eq!(
         run_vm(src),
-        vec!["{a: 11, b: [1, 14]}", "1", "복합 대입: 맵에 키 'zz' 없음 (get(m, k, 기본값) 사용)", "{a: 11, b: [1, 14]}"]
+        vec![
+            "{a: 11, b: [1, 14]}",
+            "1",
+            "복합 대입: 맵에 키 'zz' 없음 (get(m, k, 기본값) 사용)",
+            "{a: 11, b: [1, 14]}"
+        ]
     );
 }
 
@@ -938,8 +987,19 @@ fn test_vm_slice_syntax() {
     let src = "let a = [0, 1, 2, 3, 4, 5]\nprint(a[1:3])\nprint(a[:2])\nprint(a[4:])\nprint(a[-2:])\nprint(a[:-4])\nprint(a[:])\nprint(a[10:20])\nprint(a[4:1])\nprint(\"héllo\"[1:3])\nprint(bytes_to_hex(bytes_from_hex(\"0102ff\")[1:]))\ntry { print(a[\"x\":]) } catch e { print(e.message) }";
     assert_eq!(
         run_vm(src),
-        vec!["[1, 2]", "[0, 1]", "[4, 5]", "[4, 5]", "[0, 1]", "[0, 1, 2, 3, 4, 5]", "[]", "[]", "él", "02ff",
-             "슬라이스 경계는 Int 또는 생략이어야 함, Str 발견"]
+        vec![
+            "[1, 2]",
+            "[0, 1]",
+            "[4, 5]",
+            "[4, 5]",
+            "[0, 1]",
+            "[0, 1, 2, 3, 4, 5]",
+            "[]",
+            "[]",
+            "él",
+            "02ff",
+            "슬라이스 경계는 Int 또는 생략이어야 함, Str 발견"
+        ]
     );
 }
 
@@ -995,7 +1055,10 @@ fn test_vm_if_expression_requires_else_and_value() {
 #[test]
 fn test_vm_method_call_syntax() {
     let src = "let s = \"Hello\"\nprint(s.upper())\nprint(s.lower().replace(\"l\", \"L\"))\nlet xs = [3, 1, 2]\nprint(xs.sort())\nprint(xs)\nprint(xs.len())\nprint({\"a\": 1}.keys())\nprint(\"a,b\".split(\",\"))\nprint([1, 2, 3].map(fn(x) { return x * 2 }).filter(fn(x) { return x > 2 }))\nxs = xs.push(9)\nprint(xs)";
-    assert_eq!(run_vm(src), vec!["HELLO", "heLLo", "[1, 2, 3]", "[3, 1, 2]", "3", "[a]", "[a, b]", "[4, 6]", "[3, 1, 2, 9]"]);
+    assert_eq!(
+        run_vm(src),
+        vec!["HELLO", "heLLo", "[1, 2, 3]", "[3, 1, 2]", "3", "[a]", "[a, b]", "[4, 6]", "[3, 1, 2, 9]"]
+    );
 }
 
 #[test]
@@ -1062,7 +1125,7 @@ fn test_vm_missing_key_is_error_and_get_has_still_work() {
     let src = "let m = {\"a\": 1}\nprint(get(m, \"b\", 0))\nprint(has(m, \"b\"))\nprint(\"b\" in m)\ntry { print(m[\"b\"]) } catch e { print(e.message) }\ntry { print(m.b) } catch e { print(e.kind) }\nprint(m.a)";
     assert_eq!(
         run_vm(src),
-        vec!["0", "false", "false", "맵에 키 'b' 없음 (없을 수 있으면 get(m, k, 기본값) 또는 has(m, k))", "key", "1"]
+        vec!["0", "false", "false", "맵에 키 'b' 없음 (없을 수 있으면 m[k] ?? 기본값)", "key", "1"]
     );
 }
 
@@ -1085,7 +1148,10 @@ fn test_vm_rethrown_builtin_error_keeps_original() {
 #[test]
 fn test_vm_fstring_basic_and_nested() {
     let src = "let name = \"방\"\nlet n = 3\nlet m = {\"k\": [10, 20]}\nprint(f\"안녕, {name}! {n}개 — {n * 2}\")\nprint(f\"{m[\"k\"][1]} {m.k[0] + 1} { {\"a\": 1}[\"a\"] }\")\nprint(f\"중괄호 {{그대로}} {len([1, 2])}\")\nprint(f\"{[1, 2]} {nil} {true} {name.upper()}\")\nlet fut = spawn len(\"abcd\")\nprint(f\"미래 {fut}\")\nprint(f\"\")";
-    assert_eq!(run_vm(src), vec!["안녕, 방! 3개 — 6", "20 11 1", "중괄호 {그대로} 2", "[1, 2] nil true 방", "미래 4", ""]);
+    assert_eq!(
+        run_vm(src),
+        vec!["안녕, 방! 3개 — 6", "20 11 1", "중괄호 {그대로} 2", "[1, 2] nil true 방", "미래 4", ""]
+    );
 }
 
 #[test]
@@ -1180,10 +1246,10 @@ const OBJ: &str = "fn make() {\n let n = 0\n return {\"inc\": fn() { n += 1 }, \
 
 #[test]
 fn test_vm_closures_share_variables_within_task() {
-    // Python과 같은 늦은 바인딩: 클로저는 값이 아니라 변수를 붙잡는다
+    // 클로저는 값이 아니라 변수를 붙잡는다. 반복문의 변수는 반복마다 새 변수다 (v0.52.0 — SPEC 3.3)
     let src = "let fs = []\nfor i in range(3) { fs += [fn() { return i }] }\nprint([fs[0](), fs[1](), fs[2]()])\nfn outer() {\n let n = 1\n let get = fn() { return n }\n n = 99\n return get()\n}\nprint(outer())\n".to_string()
         + OBJ + "let s = make()\nlet t = s\nt.inc()\nprint(s.get(), t.get())";
-    assert_eq!(run_vm(&src), vec!["[2, 2, 2]", "99", "1 1"]);
+    assert_eq!(run_vm(&src), vec!["[0, 1, 2]", "99", "1 1"]);
 }
 
 #[test]
@@ -1268,9 +1334,10 @@ fn test_vm_unhandled_child_error_fails_program() {
 
 #[test]
 fn test_vm_parallel_joins_all_before_error_and_scopes_survive_throw() {
-    // parallel: 첫 에러 뒤에도 나머지 작업을 끝까지 기다린다. try 안 parallel에서 throw해도 스코프가 정리된다.
-    let src = "fn bad() { return 1 / 0 }\nfn slow() {\n sleep(100)\n print(\"느린 작업 끝\")\n}\ntry {\n parallel {\n  spawn bad()\n  spawn slow()\n }\n} catch e { print(\"잡음\") }\ntry {\n parallel {\n  spawn sleep(10)\n  throw \"x\"\n }\n} catch e { print(\"잡음\", e) }\nparallel { spawn sleep(10) }\nprint(\"스코프 정상\")";
-    assert_eq!(run_vm(src), vec!["느린 작업 끝", "잡음", "잡음 x", "스코프 정상"]);
+    // parallel: 하나가 실패하면 나머지를 취소하고, 정리까지 끝난 뒤 에러를 던진다 (Phase 69).
+    // try 안 parallel에서 throw해도 스코프가 정리된다.
+    let src = "fn bad() { return 1 / 0 }\nfn slow() {\n try { sleep(60000) } finally {\n sleep(50)\n print(\"느린 작업 정리\")\n }\n}\ntry {\n parallel {\n  spawn bad()\n  spawn slow()\n }\n} catch e { print(\"잡음\") }\ntry {\n parallel {\n  spawn sleep(10)\n  throw \"x\"\n }\n} catch e { print(\"잡음\", e) }\nparallel { spawn sleep(10) }\nprint(\"스코프 정상\")";
+    assert_eq!(run_vm(src), vec!["느린 작업 정리", "잡음", "잡음 x", "스코프 정상"]);
 }
 
 #[test]
@@ -1334,7 +1401,10 @@ fn test_vm_int_map_keys() {
         vec![
             "일 문자 일 마이너스 4",
             "true true false true 없음",
-            "Int 1", "Str 1", "Int -2", "Int 3",
+            "Int 1",
+            "Str 1",
+            "Int -2",
+            "Int 3",
             "2 [3, 1]",
             "type 맵 키는 str 또는 int여야 함, Float 발견",
             "type",
@@ -1409,7 +1479,10 @@ fn test_vm_float_arith_rejects_non_numbers() {
 #[test]
 fn test_vm_exit_requires_int() {
     // 이전: exit("x")가 조용히 종료 코드 0으로 끝났다 (실패가 성공으로 보임)
-    assert_eq!(run_vm("try { exit(\"x\") } catch e { print(e.kind, e.message) }"), vec!["argument exit(): 정수 필요, Str 발견"]);
+    assert_eq!(
+        run_vm("try { exit(\"x\") } catch e { print(e.kind, e.message) }"),
+        vec!["argument exit(): 정수 필요, Str 발견"]
+    );
 }
 
 // ============================================================================
@@ -1477,6 +1550,6 @@ fn test_vm_type_hints_fn_and_nil() {
     let src = "fn apply(f: fn, x: int) -> int { return f(x) }\nlet n: nil = nil\nfn nothing() -> nil { return nil }\nprint(apply(fn(v) { return v + 1 }, 1), n, nothing())\ntry { apply(1, 2) } catch e { print(e.kind, e.message) }\ntry { let z: nil = 0 } catch e { print(e.message) }";
     assert_eq!(
         run_vm(src),
-        vec!["2 nil nil", "type 타입 불일치: fn 기대, Int 받음", "타입 불일치: nil 기대, Int 받음"]
+        vec!["2 nil nil", "type 타입 불일치: fn 기대, Int 받음 (f)", "타입 불일치: nil 기대, Int 받음 (z)"]
     );
 }
