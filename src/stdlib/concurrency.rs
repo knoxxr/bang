@@ -1,6 +1,7 @@
 //! 빌트인: 동시성 (채널·wait·parallel_map·select)
 
 use super::prelude::*;
+use crate::deadlock::{Busy, On};
 use crate::isolate::Isolator;
 use crate::runtime::TryRecv;
 use crate::task::{Signal, TaskCtl};
@@ -196,7 +197,9 @@ pub(crate) fn b_timeout(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
         }
     };
     fn_arg("timeout", &args[1], span)?;
-    let ctl = TaskCtl::new();
+    let ctl = TaskCtl::part();
+    // 시한이 깨울 것이므로 그동안은 교착이 아니다
+    let _busy = Busy::new();
     let _timer = {
         let c = ctl.clone();
         crate::task::after(Duration::from_millis(ms), move || {
@@ -282,7 +285,7 @@ pub(crate) fn b_race(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
             future
         })
         .collect();
-    let waited = race.decided.wait(None);
+    let waited = race.decided.wait_for_tasks(On::Task);
     futures.iter().for_each(|f| f.cancel());
     let results: Vec<Res> = futures.iter().map(|f| f.wait_uninterruptible()).collect();
     waited?;
@@ -328,7 +331,7 @@ pub(crate) fn b_select(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
         let s = Signal::new();
         chans.iter().for_each(|c| c.watch(s.clone()));
         let ready = poll();
-        let waited = if ready.is_some() { Ok(true) } else { s.wait(None) };
+        let waited = if ready.is_some() { Ok(()) } else { s.wait_for_tasks(On::Recv) };
         chans.iter().for_each(|c| c.unwatch(&s));
         waited?;
         if let Some(v) = ready {

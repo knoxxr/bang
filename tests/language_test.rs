@@ -472,3 +472,219 @@ print(f({a: 1, xs: [5, 6]}))",
     assert_eq!(fails("let {a} = {b: 1}").0, "key");
     assert_eq!(fails("let [a, b, ...c] = [1]").0, "value");
 }
+
+#[test]
+fn leaving_from_the_middle_of_an_expression() {
+    check(
+        r#"fn find(id) { return get({"1": 10}, str(id), nil) }
+fn next_of(id) {
+    let x = find(id) ?? return "없음"
+    return x + 1
+}
+print(next_of(1), next_of(2))
+fn need(m) { return m?.id ?? throw {kind: "bad", at: m} }
+try { need({a: 1}) } catch e { print(e) }
+let c = channel(10)
+for i in range(5) { send(c, i) }
+close(c)
+let seen = [0]
+while true { seen += [recv(c) ?? break] }
+print(seen)
+let odd = []
+for i in range(5) { odd += [if i % 2 == 1 { i } else { continue }] }
+print(odd)
+fn tidy() {
+    try { return [1, nil ?? return "안쪽", 3] } finally { print("정리") }
+}
+print(tidy())
+let fail = m => throw m
+try { fail("x") } catch e { print(e) }
+print([3, 0].map(n => f"{if n > 0 { n } else { return "영" }}개"))
+fn all_done() {
+    parallel {
+        let t = spawn 7
+        t == 7 or return "아님"
+        return t
+    }
+}
+print(all_done())"#,
+        &["11 없음", "{kind: bad, at: {a: 1}}", "[0, 0, 1, 2, 3, 4]", "[1, 3]", "정리", "안쪽", "x", "[3개, 영]", "7"],
+    );
+    for (src, want) in [("fn f() { spawn (nil ?? return 1) }", "spawn"), ("let x = nil ?? return 1", "return")] {
+        let prog = Parser::new(Lexer::new(src).tokenize().unwrap()).parse().unwrap();
+        let errors = resolve(&prog).errors;
+        assert!(errors.iter().any(|e| e.to_string().contains(want)), "{src}: {errors:?}");
+    }
+    let prog = Parser::new(Lexer::new("let x = nil ?? break").tokenize().unwrap()).parse().unwrap();
+    assert!(compile(&prog).is_err());
+}
+
+#[test]
+fn destructuring_in_loops_and_parameters() {
+    check(
+        r#"for [a, ...rest] in [[1, 2, 3], [4]] { print(a, rest) }
+for i, {name, age: n} in enumerate([{name: "k", age: 3}]) { print(i, name, n) }
+for [k, v] in {x: 1} { print(k, v) }
+for {name, tags = []} in [{name: "k"}, {name: "j", tags: nil}] { print(name, tags) }
+for [k, v = "-"] in [["a", 1], ["b"]] { print(k, v) }
+print(zip([1, 2], [3, 4]).map(([x, y]) => x * y))
+type User = {name: str, age: int}
+fn show({name, age}: User, [a, b] = [1, 2], last = 0) -> str { return f"{name} {age} {a}{b} {last}" }
+print(show({name: "kim", age: 3}), show({name: "kim", age: 3}, [8, 9], last = 1))
+try { show({name: "kim"}) } catch e { print(e.message) }
+let {host, port = 80, ...more} = {host: "h", x: 1}
+print(host, port, more)
+let n = 0
+let {p = (n += 1)} = {p: nil}
+print(p, n)
+let [a, b = 5, ...r] = [1]
+print(a, b, r)
+let [d, e = 5, ...s] = [1, nil, 3, 4]
+print(d, e, s)
+try { let [_x, _y = 1] = [1, 2, 3] } catch e { print(e.message) }
+try { let [_x, _y = 1, ..._z] = [] } catch e { print(e.message) }
+print(fn_info(show).params.properties.keys())"#,
+        &[
+            "1 [2, 3]",
+            "4 []",
+            "0 k 3",
+            "x 1",
+            "k []",
+            "j nil",
+            "a 1",
+            "b -",
+            "[3, 8]",
+            "kim 3 12 0 kim 3 89 1",
+            "타입 불일치: 필드 'age'(int) 없음 ({name, age})",
+            "h 80 {x: 1}",
+            "nil 0",
+            "1 5 []",
+            "1 nil [3, 4]",
+            "분해: 원소 1~2개 필요, 3개 있음",
+            "분해: 원소 1개 이상 필요, 0개 있음",
+            "[{name, age}, [a, b], last]",
+        ],
+    );
+    let e = Parser::new(Lexer::new("let [a = 1, b] = x").tokenize().unwrap()).parse().unwrap_err();
+    assert!(e[0].to_string().contains("'b'에도 기본값이 필요합니다"), "{e:?}");
+}
+
+#[test]
+fn text_blocks_drop_the_indentation_of_the_code() {
+    check(
+        r#"fn page(items) {
+    return f"""
+        <ul>
+          {items.map(x => f"<li>{x}</li>").join("\n  ")}
+        </ul>
+        한 줄로 \
+        잇는다
+    """
+}
+print(page(["a", "b"]))
+print("""
+    {"a": 1}
+""".json_parse())
+print("""그대로
+    둔다""")"#,
+        &["<ul>\n  <li>a</li>\n  <li>b</li>\n</ul>\n한 줄로 잇는다", "{a: 1}", "그대로\n    둔다"],
+    );
+}
+
+#[test]
+fn rethrown_errors_keep_where_they_came_from() {
+    let main = r#"let lib = import("lib.bang")
+fn again(f) {
+    try { f() } catch e {
+        try { [1][5] } catch _other {}
+        if e.kind == "없는 종류" { return }
+        throw e
+    }
+}
+fn go() { again(() => lib.deep(9)) }
+if args()[1] == "own" { again(() => throw {kind: "mine"}) }
+if args()[1] == "new" { try { go() } catch e { throw {...e, message: "바꿈"} } }
+go()"#;
+    let lib = "// 모듈\nfn deep(i) {\n    return [1][i]\n}";
+    let files = [("main.bang", main), ("lib.bang", lib)];
+    let (_, err, code) = cli("rethrow", &["main.bang", "x"], &files);
+    assert_eq!(code, 1);
+    assert!(err.contains("lib.bang 3:12] 런타임 오류: 인덱스 범위 초과: 9"), "{err}");
+    assert!(err.contains("    return [1][i]\n"), "{err}");
+    let path: Vec<&str> = err.lines().skip_while(|l| !l.starts_with("호출 경로")).skip(1).map(str::trim).collect();
+    let names: Vec<&str> = path.iter().filter_map(|l| l.split(' ').next()).collect();
+    assert_eq!(names, ["deep", "fn(익명)", "again", "go", "main"], "{err}");
+    assert!(path[2].contains("(3:11)"), "{err}");
+    // 직접 던진 맵도 처음 던진 자리를 가리킨다
+    let (_, err, _) = cli("rethrow_own", &["main.bang", "own"], &files);
+    assert!(err.starts_with("[10:"), "{err}");
+    // 새로 만든 에러는 새 에러다
+    let (_, err, _) = cli("rethrow_new", &["main.bang", "new"], &files);
+    assert!(err.starts_with("[11:"), "{err}");
+}
+
+#[test]
+fn values_that_go_nowhere_are_reported() {
+    let warnings = |src: &str| {
+        let prog = Parser::new(Lexer::new(src).tokenize().unwrap()).parse().unwrap();
+        let r = resolve(&prog);
+        r.warnings.iter().map(|w| (w.span.line, w.message.split(' ').next().unwrap().to_string())).collect::<Vec<_>>()
+    };
+    let src = r#"print([1].map(x => { x + 1 }))
+fn f(a) {
+    "설명"
+    a == 2
+    a[0]
+    if a { a } else { print(1) }
+    return a
+}
+f(1)"#;
+    let want = [(1, "이"), (3, "이"), (4, "비교한"), (5, "이"), (6, "이")];
+    assert_eq!(warnings(src), want.map(|(l, w)| (l, w.to_string())));
+    // 값으로 쓰이는 갈래, 에러가 나는지 보는 try, 흐름을 바꾸는 식은 괜찮다
+    let fine = r#"let xs = [1]
+let a = if xs { push(xs, 2) } else { [] }
+print(a, match a { [] => 0, _ => { if a { 1 } else { 2 } } })
+try { xs[9] } catch _e {}
+xs or print("비었음")
+xs ?? throw "없음""#;
+    assert_eq!(warnings(fine), []);
+}
+
+/// `;`는 줄바꿈과 같다 (Phase 75).
+#[test]
+fn semicolons_separate_statements() {
+    check(
+        r#"
+let a = 1; let b = 2;;
+fn f(x) { let y = x + a; return y * b };
+type P = {x: int; y?: int;}
+if a == 1 { print(f(2)); } else { print("아님") }
+let p: P = {x: 1}; print(p); // 주석;
+for i in range(2) { a += i; b += i };
+print(a, b, "글;자"); match a { 2 => print("둘"); _ => nil }
+"#,
+        &["6", "{x: 1}", "2 3 글;자", "둘"],
+    );
+    for bad in ["let a = 1 + ; 2", "print([1; 2])", "let m = {a: 1; b: 2}", "f(1;)"] {
+        let tokens = bang::lexer::Lexer::new(bad).tokenize();
+        let fails = tokens.map_or(true, |t| bang::parser::Parser::new(t).parse().is_err());
+        assert!(fails, "{bad}");
+    }
+}
+
+/// 콜백에서 난 에러가 모듈의 함수(try/finally 포함)를 거쳐 와도 내 파일의 줄을 가리킨다 (Phase 75).
+#[test]
+fn errors_from_my_callback_point_at_my_file() {
+    let lib =
+        "// 1\n// 2\nfn with(f) {\n    try { return f() } finally { print(\"정리\") }\n}\nfn plain(f) { return f() }\n";
+    for call in ["with", "plain"] {
+        let main =
+            format!("let lib = import(\"lib.bang\")\nfn go() {{\n    return lib.{call}(() => {{}}.없음)\n}}\ngo()\n");
+        let main = main.replace("() => {}.없음", "() => {a: 1}.없음");
+        let (_, err, code) = cli(call, &["main.bang"], &[("lib.bang", lib), ("main.bang", &main)]);
+        assert_eq!(code, 1);
+        assert!(err.starts_with("[3:"), "{err}");
+        assert!(err.contains("3 |     return lib."), "{err}");
+    }
+}

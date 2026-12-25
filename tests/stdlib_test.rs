@@ -343,6 +343,16 @@ io db_query(): 이미 닫힌 데이터베이스 Db <db>
     }
 
     #[test]
+    fn changes_count_only_the_rows_of_the_statement() {
+        let src = r#"let db = db_open(":memory:")
+db_exec(db, "create table a (id integer primary key); create table b (a_id references a(id) on delete cascade)")
+print(db_exec(db, "insert into a values (1), (2); insert into b values (1), (1), (2)").changes)
+print(db_exec(db, "delete from a where id = ?", [1]).changes, db_query(db, "select count(*) as n from b")[0].n)
+print(db_exec(db, "delete from a where id = ?", [9]).changes, db_exec(db, "create table c (x)").changes)"#;
+        ok("db_changes", src, "5\n1 1\n0 0\n");
+    }
+
+    #[test]
     fn transactions() {
         let d = Dir::new("tx");
         let mut src = format!("let path = \"{}/a.db\"\n", d.path());
@@ -421,4 +431,30 @@ print(len(db_query(db_open(":memory:"), "select 1")))
         assert_eq!((code, out.as_str()), (Some(0), "permission\npermission\npermission\npermission\n1\n"), "{err}");
         assert!(!d.0.join("b.db").exists() && !d.0.join("c.db").exists());
     }
+}
+
+#[test]
+fn split_and_find_on_bytes() {
+    let src = r#"let b = bytes_from_str("a: 1\r\n\r\n") + bytes_from_hex("ff0d0a00")
+let [head, body] = b.split("\r\n\r\n", 1)
+print(head.bytes_to_str(), body, b.find(bytes_from_hex("0d0a00")), b.find("없음"), b.split("\r\n").len())
+print("a=b=c".split("=", 1), " a  b c ".split(nil, 1), "a b".split(nil, 0), "a".split(",", 5))
+try { b.split("") } catch e { print(e.message) }
+try { "a".split(",", -1) } catch e { print(e.kind) }"#;
+    let want =
+        "a: 1 <bytes 4: ff0d0a00> 9 -1 4\n[a, b=c] [a, b c ] [a b] [a]\nsplit: 바이트의 구분자가 비어 있음\nargument\n";
+    ok("split_bytes", src, want);
+}
+
+#[test]
+fn passwords() {
+    // 둘째 줄은 Django가 만든 것과 같은 형식 (Python hashlib.pbkdf2_hmac으로 계산)
+    let src = r#"let h = password_hash("비밀", 1000)
+print(h != password_hash("비밀", 1000), password_verify("비밀", h), password_verify("비밀 ", h))
+print(password_verify("letmein", "pbkdf2_sha256$1000$salt1234$47sJZhaKyPGxwzF/dqjNCWAwna/O5DsruYDdjHfVW1w="))
+for bad in ["", "평문", "pbkdf2_sha256$x$a$b", "md5$1$a$b", "pbkdf2_sha256$0$a$b"] {
+    try { print(password_verify("a", bad)) } catch e { print(e.kind) }
+}
+try { password_hash("a", 1) } catch e { print(e.kind) }"#;
+    ok("passwords", src, "true true false\ntrue\nvalue\nvalue\nvalue\nvalue\nvalue\nargument\n");
 }

@@ -16,10 +16,12 @@ fn json(value, status: int = 200) {
     return {status: status, headers: {"Content-Type": "application/json"}, body: json_stringify(value)}
 }
 
+// HTML을 보낸다. 바깥에서 온 글은 http.escape로 바꿔 넣는다.
 fn html(text: str, status: int = 200) {
     return {status: status, headers: {"Content-Type": "text/html; charset=utf-8"}, body: text}
 }
 
+// 다른 주소로 보낸다. 폼을 받은 뒤에는 303, 영영 옮긴 주소면 301.
 fn redirect(url: str, status: int = 302) {
     return {status: status, headers: {Location: url}}
 }
@@ -63,6 +65,92 @@ fn body(req: map, shape = nil) {
     return v
 }
 
+// 쿼리(`?page=2&tag=a&tag=b`)를 타입에 맞게 읽는다. 글자를 정수·수·불리언으로 바꾸고, 리스트 필드는 여러 번 온 값을 모은다.
+// 타입에 없는 이름은 버리고, 맞지 않으면 400으로 답한다.
+//
+//   type Search = {q?: str, page?: int, tag?: list[str]}
+//   let {q = "", page = 1} = http.query(req, Search)
+fn query(req: map, shape) -> map {
+    return _typed(_pairs(split(req.url, "?")[1:].join("?")), shape)
+}
+
+// HTML 폼의 본문을 읽는다. 타입을 주면 http.query처럼 바꾸고 확인한다.
+// 올린 파일(multipart/form-data)은 {name, type, data: 바이트}가 된다.
+fn form(req: map, shape = nil) -> map {
+    let kind = get(req.headers, "content-type", "")
+    let boundary = regex_groups(kind, "(?i)^multipart/form-data;.*boundary=\"?([^\";]+)")
+    let pairs = if boundary != nil { _multipart(req.body_bytes, boundary[1]) } else { _pairs(req.body) }
+    if shape != nil { return _typed(pairs, shape) }
+    let out = {}
+    for name, value in pairs { out[name] = value }
+    return out
+}
+
+// "a=1&a=2" → [["a", "1"], ["a", "2"]]
+fn _pairs(text: str) -> list {
+    let out = []
+    for part in split(text, "&") {
+        if part == "" { continue }
+        for name, value in url_parse("?" + part).query { out += [[name, value]] }
+    }
+    return out
+}
+
+fn _multipart(data: bytes, boundary: str) -> list {
+    let out = []
+    for part in split(bytes_from_str("\r\n") + data, "\r\n--" + boundary)[1:-1] {
+        let i = find(part, "\r\n\r\n")
+        if i < 0 { throw error(400, "multipart 본문을 읽을 수 없음") }
+        let head = bytes_to_str(part[:i])
+        let name = regex_groups(head, "(?i)content-disposition:[^\r]*[ ;]name=\"([^\"]*)\"") ?? throw error(400, "이름 없는 폼 항목")
+        let file = regex_groups(head, "(?i)content-disposition:[^\r]*filename=\"([^\"]*)\"")
+        let kind = regex_groups(head, "(?i)content-type: *([^\r]+)")
+        let content = part[i + 4:]
+        out += [[name[1], if file == nil { bytes_to_str(content) } else {
+            {name: file[1], type: kind?.[1] ?? "application/octet-stream", data: content}
+        }]]
+    }
+    return out
+}
+
+// 글자로 온 값들을 타입에 맞는 맵으로. 타입에 없는 이름은 버린다.
+fn _typed(pairs: list, shape) -> map {
+    let {properties: props = {}, required = [], additionalProperties: others = false} = schema(shape)
+    let out = {}
+    for name, value in pairs {
+        let s = get(props, name, others)
+        if s == false { continue }
+        let one = _variants(s).filter(v => get(v, "type", "") == "array")
+        if one {
+            out[name] = [...get(out, name, []), _convert(name, value, get(one[0], "items", {}))]
+        } else {
+            out[name] = _convert(name, value, s)
+        }
+    }
+    // 고르지 않은 체크박스와 여러 개 고르기는 아예 오지 않는다
+    for name, s in props {
+        let kinds = _variants(s).map(v => get(v, "type", ""))
+        if name in out or name not in required { continue }
+        if "array" in kinds { out[name] = [] } else if "boolean" in kinds { out[name] = false } else if "null" in kinds { out[name] = nil }
+    }
+    try { return validate(shape, out) } catch e { throw error(400, e.message) }
+}
+
+fn _variants(s: map) -> list { return get(s, "anyOf", [s]) }
+
+fn _convert(name: str, value, s: map) {
+    if type(value) != "Str" { return value }
+    let kinds = _variants(s).map(v => get(v, "type", "any"))
+    if "string" in kinds or "any" in kinds { return value }
+    if value == "" and "null" in kinds { return nil }
+    if "boolean" in kinds and value in ["true", "false", "on", "1", "0"] { return value not in ["false", "0"] }
+    try {
+        if "integer" in kinds { return int(value) }
+        if "number" in kinds { return float(value) }
+    } catch _e { throw error(400, f"{name}: 수가 아님 ({value})") }
+    return value
+}
+
 // 쿠키 맵
 fn cookies(req: map) {
     let out = {}
@@ -83,6 +171,29 @@ fn cookie(name: str, value: str, max_age: int? = nil, path: str = "/", http_only
     if http_only { parts += ["HttpOnly"] }
     if secure { parts += ["Secure"] }
     return join(parts, "; ")
+}
+
+// 값을 서명한 글로 바꾼다. 쿠키나 링크에 넣어 보내고 http.unsign으로 되찾는다.
+// 고치면 알 수 있을 뿐 감춰지지는 않으니 비밀은 넣지 않는다. max_age(초)를 주면 그 뒤로는 쓸 수 없다.
+//   http.cookie("session", http.sign({user: 7}, secret, max_age = 86400), max_age = 86400)
+fn sign(value, secret: str, max_age: int? = nil) -> str {
+    let until = if max_age == nil { nil } else { now_ms() + max_age * 1000 }
+    let body = base64_encode(json_stringify([value, until]), "url")
+    return body + "." + _seal(body, secret)
+}
+
+// http.sign으로 만든 글에서 값을 꺼낸다. 서명이 맞지 않거나 기한이 지났으면 nil.
+fn unsign(text: str?, secret: str) {
+    let [body, seal = ""] = split(text ?? "", ".", 1)
+    // 맞는 서명을 한 글자씩 알아낼 수 없도록 한 번 더 섞어 비교한다
+    if _seal(seal, secret) != _seal(_seal(body, secret), secret) { return nil }
+    let [value, until] = json_parse(bytes_to_str(base64_decode(body)))
+    return if until == nil or now_ms() < until { value } else { nil }
+}
+
+fn _seal(text: str, secret: str) -> str {
+    if len(secret) < 16 { throw {kind: "argument", message: "서명 비밀은 16글자 이상이어야 함"} }
+    return base64_encode(hmac("sha256", secret, text), "url")
 }
 
 // ── 라우터 ──
@@ -288,9 +399,17 @@ fn with_headers(response, extra: map) {
 // 비어 있는 포트에 서버를 띄우고 test("http://127.0.0.1:포트")를 부른 뒤 서버를 멈춘다.
 fn with_server(handler: fn, test: fn) {
     let ready = channel()
-    let server = spawn http_serve("127.0.0.1:0", handler, {on_listen: addr => send(ready, addr)})
+    let server = spawn fn() {
+        try {
+            http_serve("127.0.0.1:0", handler, {on_listen: addr => send(ready, addr)})
+        } finally {
+            close(ready)
+        }
+    }()
     try {
-        return test("http://" + recv(ready))
+        let addr = recv(ready)
+        if addr == nil { wait(server) }    // 띄우지 못한 까닭
+        return test("http://" + addr)
     } finally {
         cancel(server)
     }

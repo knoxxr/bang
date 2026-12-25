@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use rusqlite::fallible_iterator::FallibleIterator as _;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::{Null, ValueRef};
 use rusqlite::{Connection, OpenFlags, Statement};
@@ -190,17 +191,27 @@ impl Db {
     /// 문장을 실행하고 (바뀐 행 수, 마지막으로 넣은 행의 id)를 돌려준다. 인자가 없으면 여러 문장을 한꺼번에 실행할 수 있다.
     pub fn exec(&self, me: usize, sql: &str, params: &VmValue) -> Result<(i64, i64), RuntimeError> {
         self.with(me, |c| {
-            let before = c.total_changes();
-            if matches!(params, VmValue::Nil) {
-                c.execute_batch(sql).map_err(sql_err)?;
-            } else {
-                let mut st = c.prepare(sql).map_err(sql_err)?;
-                bind(&mut st, params)?;
+            // 문장이 직접 바꾼 행만 센다 (외래 키나 트리거가 함께 바꾼 것은 빼고).
+            // changes()는 바꾸지 않는 문장 뒤에 앞의 값을 그대로 돌려주므로 정말 바뀌었는지부터 본다
+            let run = |st: &mut Statement| {
+                let before = c.total_changes();
                 // SELECT나 RETURNING이 붙은 문장도 끝까지 실행한다
                 let mut rows = st.raw_query();
                 while rows.next().map_err(sql_err)?.is_some() {}
+                Ok(if c.total_changes() == before { 0 } else { c.changes() as i64 })
+            };
+            let mut n = 0;
+            if matches!(params, VmValue::Nil) {
+                let mut all = rusqlite::Batch::new(c, sql);
+                while let Some(mut st) = all.next().map_err(sql_err)? {
+                    n += run(&mut st)?;
+                }
+            } else {
+                let mut st = c.prepare(sql).map_err(sql_err)?;
+                bind(&mut st, params)?;
+                n = run(&mut st)?;
             }
-            Ok(((c.total_changes() - before) as i64, c.last_insert_rowid()))
+            Ok((n, c.last_insert_rowid()))
         })
     }
 

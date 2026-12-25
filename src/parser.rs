@@ -45,6 +45,8 @@ impl std::error::Error for ParseError {}
 /// 주의: spawn 워커/테스트 스레드는 스택이 2MB라(메인 8MB) 한도를 보수적으로 잡는다.
 /// (실사용 코드의 중첩은 수십 수준 — 128이면 충분히 관대함)
 const MAX_NEST_DEPTH: usize = 128;
+/// 연산자·호출을 이어 붙인 식의 높이 한도. 뒤의 단계들이 식을 재귀로 훑으므로 여기서 막는다.
+const MAX_HEIGHT: usize = 3000;
 
 const PREFIX_BP: u8 = 17;
 const POSTFIX_BP: u8 = 19;
@@ -55,6 +57,10 @@ pub struct Parser {
     pub errors: Vec<ParseError>,
     /// 현재 식/블록 중첩 깊이 (MAX_NEST_DEPTH 초과 시 파스 에러)
     depth: usize,
+    /// 지금 읽는 식의 높이 (MAX_HEIGHT 초과 시 파스 에러)
+    height: usize,
+    /// 지금 이어지는 else if의 수
+    else_ifs: usize,
     /// 이 깊이의 식에서는 `이름 =>`를 람다로 읽지 않는다 (match 갈래의 조건 `if ok => ...`)
     no_arrow: usize,
 }
@@ -68,10 +74,48 @@ struct Params {
     docs: Vec<Option<String>>,
     spans: Vec<Span>,
     rest: Option<(String, Option<TypeExpr>)>,
+    /// 매개변수 자리의 분해 — 본문 맨 앞에서 꺼낸다
+    unpack: Vec<Stmt>,
+}
+
+/// 분해해서 꺼낼 이름들.
+enum Unpack {
+    List { names: Vec<Item>, rest: Option<String> },
+    Fields { fields: Vec<Pick>, rest: Option<String> },
+}
+
+impl Unpack {
+    fn into_stmt(self, value: Expr, span: Span) -> Stmt {
+        let kind = match self {
+            Unpack::List { names, rest } => StmtKind::LetUnpack { names, rest, value },
+            Unpack::Fields { fields, rest } => StmtKind::LetFields { fields, rest, value },
+        };
+        Stmt { kind, span }
+    }
+}
+
+/// 소스에 적은 모양: `[a, b]`, `{name, age: a}`
+impl fmt::Display for Unpack {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (names, rest, (open, close)) = match self {
+            Unpack::List { names, rest } => (names.iter().map(Item::to_string).collect(), rest, ("[", "]")),
+            Unpack::Fields { fields, rest } => (fields.iter().map(Pick::to_string).collect(), rest, ("{", "}")),
+        };
+        let names: Vec<String> = names;
+        let all: Vec<String> = names.into_iter().chain(rest.iter().map(|r| format!("...{r}"))).collect();
+        write!(f, "{open}{}{close}", all.join(", "))
+    }
 }
 
 impl Params {
-    fn function(self, name: Option<String>, ret_type: Option<TypeExpr>, body: Block, doc: Option<String>) -> ExprKind {
+    fn function(
+        self,
+        name: Option<String>,
+        ret_type: Option<TypeExpr>,
+        mut body: Block,
+        doc: Option<String>,
+    ) -> ExprKind {
+        body.stmts.splice(0..0, self.unpack);
         ExprKind::Function(Box::new(Function {
             name,
             params: self.names,
@@ -89,7 +133,7 @@ impl Params {
 
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, pos: 0, errors: Vec::new(), depth: 0, no_arrow: 0 }
+        Self { tokens, pos: 0, errors: Vec::new(), depth: 0, height: 0, else_ifs: 0, no_arrow: 0 }
     }
 
     /// 중첩 깊이 증가. 상한 초과면 에러 기록 후 false (호출자는 None 반환).
@@ -101,6 +145,22 @@ impl Parser {
             return false;
         }
         true
+    }
+
+    /// 식을 한 단계 높인다: `a + b`는 a·b보다, `a.f()`는 a보다 높다.
+    #[inline(never)]
+    fn raise(&mut self) -> Option<()> {
+        self.height += 1;
+        if self.height <= MAX_HEIGHT {
+            return Some(());
+        }
+        let span = self.peek_span();
+        self.error_at(span, &format!("식이 너무 깁니다 (연산 {MAX_HEIGHT}개 초과) — 변수나 리스트로 나누세요"));
+        // 남은 부분은 읽지 않는다 (같은 원인의 오류를 또 내지 않게)
+        while !matches!(self.peek(), TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof) {
+            self.advance();
+        }
+        None
     }
 
     fn exit_nest(&mut self) {
@@ -167,11 +227,38 @@ impl Parser {
     // =========================================================================
 
     fn error_at(&mut self, span: Span, msg: &str) {
-        self.errors.push(ParseError { message: msg.to_string(), span });
+        let error = match self.unclosed() {
+            // 파일 끝에서 막힌 까닭은 대개 앞에서 닫지 않은 괄호다 — 고칠 곳은 끝이 아니라 거기다
+            Some((open, at)) if span == self.peek_span() => {
+                ParseError { message: format!("'{open}'를 닫지 않은 채 파일이 끝남"), span: at }
+            }
+            _ => ParseError { message: msg.to_string(), span },
+        };
+        self.errors.push(error);
+    }
+
+    /// 파일 끝까지 왔는데 닫히지 않은 가장 안쪽 괄호와 그 자리.
+    fn unclosed(&self) -> Option<(&TokenKind, Span)> {
+        use TokenKind::*;
+        if !matches!(self.peek(), Eof) {
+            return None;
+        }
+        let mut open: Vec<&Token> = Vec::new();
+        for t in &self.tokens {
+            match t.kind {
+                LParen | LBracket | LBrace => open.push(t),
+                RParen | RBracket | RBrace => {
+                    open.pop();
+                }
+                _ => {}
+            }
+        }
+        open.last().map(|t| (&t.kind, t.span))
     }
 
     /// 패닉 모드 복구: Newline 또는 `}` 까지 토큰을 버린다.
     fn synchronize(&mut self) {
+        self.height = 0;
         loop {
             match self.peek() {
                 TokenKind::Newline => {
@@ -198,13 +285,22 @@ impl Parser {
         }
     }
 
+    /// 콤마로 나눈 것들을 닫는 괄호.
+    fn expect_close(&mut self, close: &TokenKind) -> Option<Span> {
+        if self.peek() != close {
+            self.error_at(self.peek_span(), &format!("',' 또는 '{close}' 기대, '{}' 발견", self.peek()));
+            return None;
+        }
+        self.expect(close)
+    }
+
     fn expect_ident(&mut self) -> Option<String> {
         let span = self.peek_span();
         if let TokenKind::Ident(name) = self.peek().clone() {
             self.advance();
             Some(name)
         } else {
-            self.error_at(span, &format!("식별자 기대, '{}' 발견", self.peek()));
+            self.error_at(span, &format!("이름 기대, '{}' 발견", self.peek()));
             None
         }
     }
@@ -260,7 +356,7 @@ impl Parser {
             TokenKind::RBrace | TokenKind::Eof => {}
             _ => {
                 let span = self.peek_span();
-                self.error_at(span, &format!("문장 끝에 줄바꿈 기대, '{}' 발견", self.peek()));
+                self.error_at(span, &format!("문장 끝에 줄바꿈이나 `;` 기대, '{}' 발견", self.peek()));
                 self.synchronize();
             }
         }
@@ -286,7 +382,7 @@ impl Parser {
             // 무한루프가 되므로 에러를 남기고 한 토큰을 강제로 건너뛴다.
             if self.pos == before {
                 let sp = self.peek_span();
-                let msg = format!("예상치 못한 토큰: '{}'", self.peek());
+                let msg = format!("여기에 올 수 없음: '{}'", self.peek());
                 self.error_at(sp, &msg);
                 self.advance();
             }
@@ -330,7 +426,7 @@ impl Parser {
             // 진행 보장: 토큰을 소비하지 못한 에러 상황에서 무한루프 방지.
             if self.pos == before {
                 let sp = self.peek_span();
-                let msg = format!("예상치 못한 토큰: '{}'", self.peek());
+                let msg = format!("여기에 올 수 없음: '{}'", self.peek());
                 self.error_at(sp, &msg);
                 self.advance();
             }
@@ -370,20 +466,13 @@ impl Parser {
             TokenKind::If => self.parse_if(span),
             TokenKind::While => self.parse_while(span),
             TokenKind::For => self.parse_for(span),
-            TokenKind::Return => self.parse_return(span),
-            TokenKind::Break => {
-                self.advance();
+            TokenKind::Return | TokenKind::Break | TokenKind::Continue | TokenKind::Throw => {
+                let kind = self.parse_leave()?;
                 self.consume_stmt_end();
-                Some(Stmt { kind: StmtKind::Break, span })
-            }
-            TokenKind::Continue => {
-                self.advance();
-                self.consume_stmt_end();
-                Some(Stmt { kind: StmtKind::Continue, span })
+                Some(Stmt { kind, span })
             }
             TokenKind::Parallel => self.parse_parallel(span),
             TokenKind::Try => self.parse_try(span),
-            TokenKind::Throw => self.parse_throw(span),
             // 문장 자리의 { 는 블록 (표현식 자리의 { 는 맵 리터럴)
             // `{name: ...}`는 블록일 수 없다 — 값을 내는 갈래(if 식·match)의 맵 리터럴이다
             TokenKind::LBrace if !self.at_map_literal() => {
@@ -398,10 +487,8 @@ impl Parser {
     fn parse_let(&mut self, span: Span) -> Option<Stmt> {
         let doc = self.doc();
         self.advance(); // let
-        match self.peek() {
-            TokenKind::LBracket => return self.parse_let_list(span),
-            TokenKind::LBrace => return self.parse_let_fields(span),
-            _ => {}
+        if matches!(self.peek(), TokenKind::LBracket | TokenKind::LBrace) {
+            return self.parse_let_unpack(span);
         }
         let name = self.expect_ident()?;
         // 선택적 타입 힌트: `: type`
@@ -418,67 +505,74 @@ impl Parser {
         Some(Stmt { kind: StmtKind::Let { name, ty, value }, span })
     }
 
-    /// 분해 선언: `let [a, b, ...rest] = expr`
-    fn parse_let_list(&mut self, span: Span) -> Option<Stmt> {
-        self.advance(); // [
-        let (mut names, mut rest) = (Vec::new(), None);
-        while !matches!(self.peek(), TokenKind::RBracket | TokenKind::Eof) {
-            if self.eat(&TokenKind::Ellipsis) {
-                rest = Some(self.expect_ident()?);
-                break;
-            }
-            names.push(self.expect_ident()?);
-            if !self.eat(&TokenKind::Comma) {
-                break;
-            }
-        }
-        self.eat(&TokenKind::Comma);
-        self.expect(&TokenKind::RBracket)?;
-        if names.is_empty() && rest.is_none() {
-            self.error_at(span, "분해 선언에는 이름이 하나 이상 필요합니다");
-            return None;
-        }
+    /// 분해 선언: `let [a, b, ...rest] = expr`, `let {name, age: a, ...rest} = expr`
+    fn parse_let_unpack(&mut self, span: Span) -> Option<Stmt> {
+        let names = self.parse_unpack()?;
         self.expect(&TokenKind::Eq)?;
         let value = self.parse_expr()?;
         self.consume_stmt_end();
-        Some(Stmt { kind: StmtKind::LetUnpack { names, rest, value }, span })
+        Some(names.into_stmt(value, span))
     }
 
-    /// 맵 분해 선언: `let {name, age: a, ...rest} = expr`
-    fn parse_let_fields(&mut self, span: Span) -> Option<Stmt> {
-        self.advance(); // {
+    /// 꺼낼 이름들: `[a, b = 0, ...rest]` 또는 `{name, age: a, port = 80, ...rest}` — let·for·매개변수에 쓴다.
+    fn parse_unpack(&mut self) -> Option<Unpack> {
+        let span = self.peek_span();
+        let list = matches!(self.advance().kind, TokenKind::LBracket);
+        let (close, mut rest) = (if list { TokenKind::RBracket } else { TokenKind::RBrace }, None);
+        let (mut names, mut fields) = (Vec::new(), Vec::new());
         self.skip_newlines();
-        let (mut fields, mut rest) = (Vec::new(), None);
-        while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
+        while *self.peek() != close && !matches!(self.peek(), TokenKind::Eof) {
             if self.eat(&TokenKind::Ellipsis) {
                 rest = Some(self.expect_ident()?);
                 self.separator();
                 break;
             }
-            let at = self.peek_span();
-            let key = self.parse_plain_key()?;
-            let name = if self.eat(&TokenKind::Colon) {
-                self.expect_ident()?
-            } else if let MapKey::Ident(n) = &key {
-                n.clone()
+            if list {
+                let at = self.peek_span();
+                let name = self.expect_ident()?;
+                let default = if self.eat(&TokenKind::Eq) { Some(self.parse_expr()?) } else { None };
+                if default.is_none() && names.last().is_some_and(|n: &Item| n.default.is_some()) {
+                    self.error_at(at, &format!("'{name}'에도 기본값이 필요합니다 (기본값은 뒤쪽 이름부터 줍니다)"));
+                    return None;
+                }
+                names.push(Item { name, default });
             } else {
-                self.error_at(at, "이 키를 담을 이름이 필요합니다: `{\"키\": 이름}`");
-                return None;
-            };
-            fields.push((key, name));
+                let at = self.peek_span();
+                let key = self.parse_plain_key()?;
+                let name = if self.eat(&TokenKind::Colon) {
+                    self.expect_ident()?
+                } else if let MapKey::Ident(n) = &key {
+                    n.clone()
+                } else {
+                    self.error_at(at, "이 키를 담을 이름이 필요합니다: `{\"키\": 이름}`");
+                    return None;
+                };
+                let default = if self.eat(&TokenKind::Eq) { Some(self.parse_expr()?) } else { None };
+                fields.push(Pick { key, name, default });
+            }
             if !self.separator() {
                 break;
             }
         }
-        self.expect(&TokenKind::RBrace)?;
-        if fields.is_empty() && rest.is_none() {
+        self.expect(&close)?;
+        if names.is_empty() && fields.is_empty() && rest.is_none() {
             self.error_at(span, "분해 선언에는 이름이 하나 이상 필요합니다");
             return None;
         }
-        self.expect(&TokenKind::Eq)?;
-        let value = self.parse_expr()?;
-        self.consume_stmt_end();
-        Some(Stmt { kind: StmtKind::LetFields { fields, rest, value }, span })
+        Some(if list { Unpack::List { names, rest } } else { Unpack::Fields { fields, rest } })
+    }
+
+    /// 이름 하나 또는 분해. 분해면 값을 받을 변수(이름은 적은 모양 그대로 — 소스에는 쓸 수 없는 이름이다)를 돌려주고,
+    /// 거기서 꺼내는 문장을 out에 넣는다.
+    fn parse_binding(&mut self, out: &mut Vec<Stmt>) -> Option<String> {
+        if !matches!(self.peek(), TokenKind::LBracket | TokenKind::LBrace) {
+            return self.expect_ident();
+        }
+        let span = self.peek_span();
+        let names = self.parse_unpack()?;
+        let whole = names.to_string();
+        out.push(names.into_stmt(Expr { kind: ExprKind::Ident(whole.clone()), span }, span));
+        Some(whole)
     }
 
     /// 리터럴 키: 이름(키워드 포함)·문자열·정수
@@ -532,7 +626,7 @@ impl Parser {
         let name = self.expect_ident()?;
         self.expect(&TokenKind::LParen)?;
         let params = self.parse_params()?;
-        self.expect(&TokenKind::RParen)?;
+        self.expect_close(&TokenKind::RParen)?;
         let ret_type = self.parse_ret_type()?;
         let body = self.parse_block()?;
         self.consume_stmt_end();
@@ -573,7 +667,14 @@ impl Parser {
     fn parse_else_body(&mut self) -> Option<Block> {
         if matches!(self.peek(), TokenKind::If) {
             let span = self.peek_span();
-            let inner = self.parse_if_no_end(span)?; // 종결 소비 없이 재귀
+            if self.else_ifs >= MAX_HEIGHT {
+                self.error_at(span, "else if가 너무 많습니다 — match나 맵을 쓰세요");
+                return None;
+            }
+            self.else_ifs += 1;
+            let inner = self.parse_if_no_end(span); // 종결 소비 없이 재귀
+            self.else_ifs -= 1;
+            let inner = inner?;
             Some(Block { stmts: vec![inner], span })
         } else {
             self.parse_block()
@@ -590,28 +691,38 @@ impl Parser {
 
     fn parse_for(&mut self, span: Span) -> Option<Stmt> {
         self.advance(); // for
-        let mut vars = vec![self.expect_ident()?];
-        while matches!(self.peek(), TokenKind::Comma) {
-            self.advance(); // ,
-            vars.push(self.expect_ident()?);
+        let mut unpack = Vec::new();
+        let mut vars = vec![self.parse_binding(&mut unpack)?];
+        while self.eat(&TokenKind::Comma) {
+            vars.push(self.parse_binding(&mut unpack)?);
+        }
+        // `for [k, v] in m`은 `for k, v in m`과 같다
+        if let ([_], [Stmt { kind: StmtKind::LetUnpack { names, rest: None, .. }, .. }]) = (&vars[..], &unpack[..]) {
+            if names.len() > 1 && names.iter().all(|n| n.default.is_none()) {
+                vars = names.iter().map(|n| n.name.clone()).collect();
+                unpack.clear();
+            }
         }
         self.expect(&TokenKind::In)?;
         let iter = self.parse_expr()?;
-        let body = self.parse_block()?;
+        let mut body = self.parse_block()?;
+        body.stmts.splice(0..0, unpack);
         self.consume_stmt_end();
         Some(Stmt { kind: StmtKind::For { vars, iter, body }, span })
     }
 
-    fn parse_return(&mut self, span: Span) -> Option<Stmt> {
-        self.advance(); // return
-                        // 값 없는 return: 다음이 Newline / } / Eof
-        let value = if matches!(self.peek(), TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof) {
-            None
-        } else {
-            Some(self.parse_expr()?)
-        };
-        self.consume_stmt_end();
-        Some(Stmt { kind: StmtKind::Return(value), span })
+    /// `return [식]` · `throw 식` · `break` · `continue` — 문장으로도, 식 자리(`x ?? return`)에도 온다.
+    fn parse_leave(&mut self) -> Option<StmtKind> {
+        Some(match self.advance().kind {
+            TokenKind::Break => StmtKind::Break,
+            TokenKind::Continue => StmtKind::Continue,
+            TokenKind::Throw => StmtKind::Throw(self.parse_expr()?),
+            _ => {
+                use TokenKind::*;
+                let none = matches!(self.peek(), Newline | Comma | RBrace | RParen | RBracket | Eof);
+                StmtKind::Return(if none { None } else { Some(self.parse_expr()?) })
+            }
+        })
     }
 
     fn parse_parallel(&mut self, span: Span) -> Option<Stmt> {
@@ -657,13 +768,6 @@ impl Parser {
         Some(Stmt { kind: StmtKind::Try { body, catch, finally }, span })
     }
 
-    fn parse_throw(&mut self, span: Span) -> Option<Stmt> {
-        self.advance(); // throw
-        let expr = self.parse_expr()?;
-        self.consume_stmt_end();
-        Some(Stmt { kind: StmtKind::Throw(expr), span })
-    }
-
     fn parse_expr_stmt(&mut self, span: Span) -> Option<Stmt> {
         let expr = self.parse_expr()?;
         self.consume_stmt_end();
@@ -684,7 +788,7 @@ impl Parser {
             let name_span = self.peek_span();
             let is_rest = self.eat(&TokenKind::Ellipsis);
             out.spans.push(self.peek_span());
-            let name = self.expect_ident()?;
+            let name = if is_rest { self.expect_ident()? } else { self.parse_binding(&mut out.unpack)? };
             let ty = if self.eat(&TokenKind::Colon) { Some(self.parse_type()?) } else { None };
             if is_rest {
                 out.rest = Some((name, ty));
@@ -841,7 +945,7 @@ impl Parser {
                 break;
             }
         }
-        self.expect(&TokenKind::RBrace)?;
+        self.expect_close(&TokenKind::RBrace)?;
         Some(TypeKind::Record(fields))
     }
 
@@ -890,9 +994,11 @@ impl Parser {
     }
 
     fn parse_expr_bp(&mut self, min_bp: u8) -> Option<Expr> {
+        let outer = std::mem::take(&mut self.height);
         let mut lhs = self.parse_prefix()?;
 
         loop {
+            self.raise()?;
             // 메서드 사슬은 줄을 바꿔 점으로 시작해도 이어진다
             if matches!(self.peek(), TokenKind::Newline) && matches!(self.peek_n(1), TokenKind::Dot | TokenKind::QDot) {
                 self.advance();
@@ -904,7 +1010,7 @@ impl Parser {
                         let span = lhs.span;
                         self.advance(); // (
                         let args = self.parse_args()?;
-                        self.expect(&TokenKind::RParen)?;
+                        self.expect_close(&TokenKind::RParen)?;
                         lhs = Expr { kind: ExprKind::Call { callee: Box::new(lhs), args }, span };
                         continue;
                     }
@@ -963,6 +1069,7 @@ impl Parser {
             }
         }
 
+        self.height = self.height.max(outer);
         Some(lhs)
     }
 
@@ -1040,6 +1147,10 @@ impl Parser {
             }
             TokenKind::If => self.parse_if_expr(span),
             TokenKind::Match => self.parse_match(span),
+            TokenKind::Return | TokenKind::Break | TokenKind::Continue | TokenKind::Throw => {
+                let kind = self.parse_leave()?;
+                Some(Expr { kind: ExprKind::Leave(Box::new(Stmt { kind, span })), span })
+            }
             TokenKind::Spawn => {
                 self.advance();
                 let expr = self.parse_expr_bp(PREFIX_BP)?;
@@ -1098,7 +1209,7 @@ impl Parser {
             TokenKind::LBrace => self.parse_map(span),
             TokenKind::Fn => self.parse_lambda(span),
             _ => {
-                self.error_at(span, &format!("표현식 시작 불가 토큰: '{}'", self.peek()));
+                self.error_at(span, &format!("식이 올 자리에 '{}' 발견", self.peek()));
                 self.synchronize();
                 None
             }
@@ -1124,7 +1235,7 @@ impl Parser {
             }
         }
         self.skip_newlines();
-        self.expect(&TokenKind::RBracket)?;
+        self.expect_close(&TokenKind::RBracket)?;
         Some(Expr { kind: ExprKind::List(items), span })
     }
 
@@ -1184,7 +1295,7 @@ impl Parser {
             }
         }
         self.skip_newlines();
-        self.expect(&TokenKind::RBrace)?;
+        self.expect_close(&TokenKind::RBrace)?;
         Some(Expr { kind: ExprKind::Map(entries), span })
     }
 
@@ -1278,7 +1389,7 @@ impl Parser {
         self.advance(); // fn
         self.expect(&TokenKind::LParen)?;
         let params = self.parse_params()?;
-        self.expect(&TokenKind::RParen)?;
+        self.expect_close(&TokenKind::RParen)?;
         let ret_type = self.parse_ret_type()?;
         let body = self.parse_block()?;
         Some(Expr { kind: params.function(None, ret_type, body, doc), span })
@@ -1288,7 +1399,10 @@ impl Parser {
     fn at_arrow_params(&self) -> bool {
         // `(` 다음이 매개변수 모양이 아니면 끝까지 훑지 않는다
         if self.depth == self.no_arrow
-            || !matches!(self.peek_n(1), TokenKind::Ident(_) | TokenKind::RParen | TokenKind::Ellipsis)
+            || !matches!(
+                self.peek_n(1),
+                TokenKind::Ident(_) | TokenKind::RParen | TokenKind::Ellipsis | TokenKind::LBracket | TokenKind::LBrace
+            )
         {
             return false;
         }
@@ -1309,12 +1423,14 @@ impl Parser {
     }
 
     /// `x => 식`, `(a, b) => 식`, `() => { 문장들 }` (Phase 68)
-    /// `=>` 뒤의 `{`가 블록일 수 없는 맵인가: `{이름: …`, `{"키": …`, `{1: …`, `{이름, …`, `{...`.
+    /// `=>` 뒤의 `{`가 블록일 수 없는 맵인가: `{이름: …`, `{"키": …`, `{1: …`, `{이름, …`, `{이름}`, `{...`.
     fn at_map_literal(&self) -> bool {
         let first = (1..).find(|n| !matches!(self.peek_n(*n), TokenKind::Newline)).unwrap_or(1);
         match self.peek_n(first) {
             TokenKind::Ellipsis => true,
-            TokenKind::Ident(_) => matches!(self.peek_n(first + 1), TokenKind::Colon | TokenKind::Comma),
+            TokenKind::Ident(_) => {
+                matches!(self.peek_n(first + 1), TokenKind::Colon | TokenKind::Comma | TokenKind::RBrace)
+            }
             TokenKind::Str(_) | TokenKind::Int(_) => matches!(self.peek_n(first + 1), TokenKind::Colon),
             _ => false,
         }
@@ -1324,12 +1440,19 @@ impl Parser {
     fn parse_arrow(&mut self, span: Span) -> Option<Expr> {
         let params = if self.eat(&TokenKind::LParen) {
             let p = self.parse_params()?;
-            self.expect(&TokenKind::RParen)?;
+            self.expect_close(&TokenKind::RParen)?;
             p
         } else {
             let spans = vec![self.peek_span()];
             let name = self.expect_ident()?;
-            Params { names: vec![name], types: vec![None], defaults: vec![None], docs: vec![None], spans, rest: None }
+            Params {
+                names: vec![name],
+                types: vec![None],
+                defaults: vec![None],
+                docs: vec![None],
+                spans,
+                ..Params::default()
+            }
         };
         self.expect(&TokenKind::FatArrow)?;
         let body = if matches!(self.peek(), TokenKind::LBrace) && !self.at_map_literal() {
@@ -1397,23 +1520,7 @@ impl Parser {
         let span = self.peek_span();
         let kind = match self.peek() {
             TokenKind::LBrace if !self.at_map_literal() => return self.parse_block(),
-            TokenKind::Break => {
-                self.advance();
-                StmtKind::Break
-            }
-            TokenKind::Continue => {
-                self.advance();
-                StmtKind::Continue
-            }
-            TokenKind::Throw => {
-                self.advance();
-                StmtKind::Throw(self.parse_expr()?)
-            }
-            TokenKind::Return => {
-                self.advance();
-                let none = matches!(self.peek(), TokenKind::Newline | TokenKind::Comma | TokenKind::RBrace);
-                StmtKind::Return(if none { None } else { Some(self.parse_expr()?) })
-            }
+            TokenKind::Return | TokenKind::Break | TokenKind::Continue | TokenKind::Throw => self.parse_leave()?,
             _ => StmtKind::Expr(self.parse_expr()?),
         };
         Some(Block { stmts: vec![Stmt { kind, span }], span })
@@ -1500,7 +1607,7 @@ impl Parser {
                     self.error_at(self.peek_span(), "`...나머지`는 리스트 패턴의 맨 끝에만 둘 수 있습니다");
                     return None;
                 }
-                self.expect(&TokenKind::RBracket)?;
+                self.expect_close(&TokenKind::RBracket)?;
                 PatternKind::List { items, rest }
             }
             TokenKind::LBrace => {
@@ -1528,7 +1635,7 @@ impl Parser {
                         break;
                     }
                 }
-                self.expect(&TokenKind::RBrace)?;
+                self.expect_close(&TokenKind::RBrace)?;
                 PatternKind::Map { entries, rest }
             }
             k => {
@@ -1695,6 +1802,28 @@ mod tests {
             StmtKind::Expr(e) => e,
             other => panic!("표현식 문장 기대, 발견: {other:?}"),
         }
+    }
+
+    #[test]
+    fn very_long_expressions_are_an_error_not_a_crash() {
+        // bang이 소스를 읽는 스레드의 스택 크기에서 확인한다 (시험 스레드의 스택은 훨씬 작다)
+        let t = std::thread::Builder::new().stack_size(crate::stack::SIZE).spawn(long_expressions);
+        t.unwrap().join().unwrap();
+    }
+
+    fn long_expressions() {
+        // 뒤의 단계들이 식을 재귀로 훑으므로 파서가 먼저 막는다
+        let error = |src: String| try_parse(&src).unwrap_err().iter().map(|e| e.message.clone()).collect::<Vec<_>>();
+        let sum = |n: usize| format!("let x = {}\n", vec!["1"; n].join(" + "));
+        assert!(try_parse(&sum(2500)).is_ok());
+        assert!(try_parse(&sum(1500).repeat(5)).is_ok()); // 문장마다 새로 센다
+        assert!(try_parse(&format!("let xs = [{}]\n", vec!["a + b"; 5000].join(", "))).is_ok());
+        for src in [sum(5000), format!("let x = a{}\n", ".f()".repeat(5000)), format!("fn f() {{\n{}}}\n", sum(5000))] {
+            let es = error(src);
+            assert!(es.len() == 1 && es[0].contains("식이 너무 깁니다"), "{es:?}");
+        }
+        let es = error(format!("if a {{}}{}\n", " else if b {}".repeat(5000)));
+        assert!(es[0].contains("else if가 너무 많습니다"), "{es:?}");
     }
 
     fn try_parse(src: &str) -> Result<Program, Vec<ParseError>> {

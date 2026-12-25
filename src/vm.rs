@@ -10,7 +10,7 @@
 //! - 스택이 다시 할당될 수 있는 일(호출·콜백) 뒤에는 `load!()`로 포인터를 다시 얻는다.
 
 use std::sync::atomic::{fence, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::cycles::StateRef;
 use crate::isolate::{isolate_closure, Isolator};
@@ -138,6 +138,18 @@ struct Handler {
     fin: bool,
 }
 
+/// catch가 받은 맵과 그 에러가 처음 난 자리. 맵은 약하게 가리킨다: 고쳐 쓴 맵은 다른 에러다.
+struct Caught {
+    map: Weak<Map>,
+    span: Span,
+    file: Option<Arc<str>>,
+    trace: Vec<TraceFrame>,
+    /// 잡은 함수와, 그 안에서 에러가 지나간 명령
+    func: Arc<CompiledFn>,
+    depth: usize,
+    pc: usize,
+}
+
 struct Suspended {
     depth: usize,
     error: RuntimeError,
@@ -173,6 +185,8 @@ pub struct Vm {
     handlers: Vec<Handler>,
     /// finally 블록을 실행하는 동안 보관하는 에러
     suspended: Vec<Suspended>,
+    /// 최근에 잡힌 에러 맵이 처음 난 자리 (`throw e`로 다시 던질 때 되살린다)
+    caught: Vec<Caught>,
     pub(crate) modules: Arc<Mutex<Modules>>,
     ctl: Arc<TaskCtl>,
     fast: &'static [Option<crate::stdlib::FastFn>],
@@ -247,6 +261,7 @@ impl Vm {
             par: Vec::new(),
             handlers: Vec::new(),
             suspended: Vec::new(),
+            caught: Vec::new(),
             modules: new_modules(),
             ctl: crate::task::current().unwrap_or_default(),
             fast: crate::stdlib::fast_table(),
@@ -327,6 +342,11 @@ impl Vm {
         drop(vm);
         crate::cycles::collect(states);
         result
+    }
+
+    /// 실행 중인 함수가 적힌 파일 (메인 파일이면 None).
+    pub(crate) fn current_file(&self) -> Option<Arc<str>> {
+        self.frames.last().and_then(|f| f.closure.func.file.clone())
     }
 
     /// 내장 함수에서 사용자 함수를 부른다 (map·sort_by의 콜백 등).
@@ -519,7 +539,7 @@ impl Vm {
         first
     }
 
-    fn spawn(&mut self, callee: VmValue, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    fn spawn(&mut self, callee: VmValue, args: Vec<VmValue>, used: bool, span: Span) -> Result<VmValue, RuntimeError> {
         let closure = match auto_resolve(callee, span)? {
             VmValue::Closure(c) => c,
             other => return Err(err(kind::TYPE, format!("spawn: 클로저 필요, {} 발견", other.type_name()))),
@@ -529,7 +549,7 @@ impl Vm {
         let closure = iso.closure(&closure);
         let args: Vec<VmValue> = args.into_iter().map(|a| iso.isolate(a)).collect();
         let states = iso.finish();
-        let future = VmFuture::new();
+        let future = VmFuture::child(used);
         let (ctl, output) = (future.ctl().clone(), self.output.clone());
         future.start(move || {
             let r = Vm::run_spawned(output, closure, args, span, ctl);
@@ -560,12 +580,13 @@ impl Vm {
         loop {
             let Err(mut e) = self.run_loop(stop) else { return Ok(()) };
             // 위치가 없는 에러에는 실행 중이던 지점을, 파일은 그 함수의 소스 파일을 붙인다 (헌법 7조)
-            if self.frames.len() > stop {
+            // (이미 지나온 길이 적혀 있으면 자리가 정해진 에러다 — 파일이 비어 있는 것은 메인 파일이라는 뜻)
+            if self.frames.len() > stop && e.trace.is_empty() {
                 if e.span.line == 0 {
                     e.span = self.current_span();
                 }
                 if e.file.is_none() {
-                    e.file = self.frames.last().and_then(|f| f.closure.func.file.clone());
+                    e.file = self.current_file();
                 }
             }
             // 취소는 catch로 잡히지 않지만 finally는 실행한다
@@ -574,7 +595,8 @@ impl Vm {
             }
             if self.handlers.last().is_some_and(|h| h.depth > stop) {
                 let Some(h) = self.handlers.pop() else { continue };
-                if h.fin {
+                // 맵으로 잡히는 에러는 다시 던져질 수 있으니 여기까지 온 길을 남긴다
+                if h.fin || e.thrown.as_ref().is_none_or(|v| matches!(**v, VmValue::Map(_))) {
                     self.push_trace(&mut e, h.depth);
                 }
                 self.unwind(h.depth, h.par);
@@ -585,7 +607,9 @@ impl Vm {
                     VmValue::Nil
                 } else {
                     // 사용자 throw는 던진 값 그대로, 내장 에러는 {kind, message, line, col} 맵
-                    e.thrown.take().map(|v| *v).unwrap_or_else(|| error_to_value(&e))
+                    let v = e.thrown.take().map(|v| *v).unwrap_or_else(|| error_to_value(&e));
+                    self.remember(&v, e, h.depth);
+                    v
                 };
                 if let Some(f) = self.frames.last_mut() {
                     f.pc = h.pc;
@@ -602,17 +626,54 @@ impl Vm {
             self.push_trace(&mut e, stop);
             let par = self.par.iter().take_while(|(d, _)| *d <= stop).count();
             self.unwind(stop, par);
-            // 잡히지 않은 throw: 메시지를 만든다 (다시 던진 내장 에러 맵이면 원래 에러로 복원)
+            // 잡히지 않은 throw: 메시지를 만든다 (다시 던진 내장 에러 맵이면 원래 에러의 종류와 메시지로)
             if e.message.is_empty() {
                 if let Some(v) = &e.thrown {
-                    if let Some(orig) = rethrown_error(v) {
-                        return Err(RuntimeError { trace: e.trace, ..orig });
+                    match ops::thrown_error(v) {
+                        Some((kind, message)) => (e.kind, e.message) = (kind, message),
+                        None => e.message = format!("잡히지 않은 예외: {v}"),
                     }
-                    e.message = format!("잡히지 않은 예외: {v}");
                 }
             }
             return Err(e);
         }
+    }
+
+    /// 잡힌 맵이 어디서 온 에러인지 적어 둔다.
+    fn remember(&mut self, v: &VmValue, e: RuntimeError, depth: usize) {
+        const KEEP: usize = 4;
+        let VmValue::Map(m) = v else { return };
+        let Some(f) = depth.checked_sub(1).and_then(|i| self.frames.get(i)) else { return };
+        let (func, pc) = (f.closure.func.clone(), f.pc);
+        if self.caught.len() == KEEP {
+            self.caught.remove(0);
+        }
+        self.caught.push(Caught {
+            map: Arc::downgrade(m),
+            span: e.span,
+            file: e.file,
+            trace: e.trace,
+            func,
+            depth,
+            pc,
+        });
+    }
+
+    /// 다시 던진 값이면 처음 난 자리와 호출 경로를 되살린다. 잡은 함수 안에서 던졌으면 에러가 지나간 명령도 돌려준다.
+    #[cold]
+    fn rethrow(&mut self, v: VmValue) -> (RuntimeError, Option<usize>) {
+        let mut e = RuntimeError::no_span("");
+        let mut pc = None;
+        if let VmValue::Map(m) = &v {
+            if let Some(i) = self.caught.iter().rposition(|c| c.map.as_ptr() == Arc::as_ptr(m)) {
+                let c = self.caught.remove(i);
+                (e.span, e.file, e.trace) = (c.span, c.file, c.trace);
+                let here = self.frames.last().filter(|_| self.frames.len() == c.depth);
+                pc = here.filter(|f| Arc::ptr_eq(&f.closure.func, &c.func)).map(|_| c.pc);
+            }
+        }
+        e.thrown = Some(Box::new(v));
+        (e, pc)
     }
 
     /// 지금까지의 호출 경로를 에러에 덧붙인다 (depth 위의 프레임, 안쪽부터).

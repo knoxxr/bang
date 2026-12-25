@@ -10,6 +10,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::ast::*;
+use crate::ast_walk::{walk, Node};
 use crate::lexer::token::Span;
 
 // ============================================================================
@@ -244,6 +245,10 @@ struct Resolver {
     types: std::collections::HashSet<String>,
     /// 어디선가 다시 대입되는 이름 — 이런 변수의 인자 수는 알 수 없다
     assigned: std::collections::HashSet<String>,
+    /// 값으로 쓰이는 마지막 문장들 (식으로 쓴 if·match의 갈래 끝)
+    tails: std::collections::HashSet<Span>,
+    /// try 본문 안인가 — 여기서는 에러가 나는지 보려고 식만 적기도 한다
+    trying: bool,
 }
 
 impl Resolver {
@@ -259,6 +264,8 @@ impl Resolver {
             global_prescan: std::collections::HashSet::new(),
             types: std::collections::HashSet::new(),
             assigned: std::collections::HashSet::new(),
+            tails: std::collections::HashSet::new(),
+            trying: false,
         }
     }
 
@@ -548,9 +555,13 @@ impl Resolver {
 
             StmtKind::LetUnpack { .. } | StmtKind::LetFields { .. } => {
                 let (names, value): (Vec<&String>, &Expr) = match &stmt.kind {
-                    StmtKind::LetUnpack { names, rest, value } => (names.iter().chain(rest).collect(), value),
+                    StmtKind::LetUnpack { names, rest, value } => {
+                        names.iter().filter_map(|n| n.default.as_ref()).for_each(|d| self.resolve_expr(d));
+                        (names.iter().map(|n| &n.name).chain(rest).collect(), value)
+                    }
                     StmtKind::LetFields { fields, rest, value } => {
-                        (fields.iter().map(|(_, n)| n).chain(rest).collect(), value)
+                        fields.iter().filter_map(|p| p.default.as_ref()).for_each(|d| self.resolve_expr(d));
+                        (fields.iter().map(|p| &p.name).chain(rest).collect(), value)
                     }
                     _ => return false,
                 };
@@ -569,7 +580,9 @@ impl Resolver {
 
             StmtKind::Expr(expr) => {
                 self.resolve_expr(expr);
-                self.warn_discarded_pure(expr);
+                if !self.tails.contains(&stmt.span) {
+                    self.warn_discarded(expr);
+                }
                 false
             }
 
@@ -578,6 +591,11 @@ impl Resolver {
                     self.errors.push(ResolveError::new("함수 외부에서 return 사용", stmt.span));
                 }
                 if let Some(v) = val {
+                    if matches!(v.kind, ExprKind::Spawn(_)) {
+                        // `xs.map(x => spawn f(x))` — 함수는 제 자식을 기다린 뒤에 끝나므로 하나씩 차례로 돈다
+                        let m = "함수는 자식 작업을 기다린 뒤에 끝나므로 이 spawn은 동시에 돌지 않음 — 여럿을 함께 돌리려면 `parallel_map(xs, f)`";
+                        self.warnings.push(ResolveWarning::new(m, v.span));
+                    }
                     self.resolve_expr(v);
                 }
                 true
@@ -623,7 +641,9 @@ impl Resolver {
             StmtKind::Break | StmtKind::Continue => false,
 
             StmtKind::Try { body, catch, finally } => {
+                let outer = std::mem::replace(&mut self.trying, true);
                 let mut returns = self.resolve_block(body);
+                self.trying = outer;
                 if let Some((var, handler)) = catch {
                     // catch 변수는 handler와 같은 새 스코프에 선언 (쓰지 않아도 경고하지 않는다)
                     self.push_scope(FrameKind::Block);
@@ -681,6 +701,7 @@ impl Resolver {
             }
 
             ExprKind::Match { subject, arms } => {
+                arms.iter().for_each(|a| self.mark_tail(&a.body));
                 self.resolve_match(subject, arms);
                 None
             }
@@ -744,8 +765,10 @@ impl Resolver {
 
             ExprKind::IfExpr { cond, then, else_ } => {
                 self.resolve_expr(cond);
-                self.resolve_block(then);
-                self.resolve_block(else_);
+                for b in [then, else_] {
+                    self.mark_tail(b);
+                    self.resolve_block(b);
+                }
                 None
             }
 
@@ -767,6 +790,7 @@ impl Resolver {
                 }
                 self.push_scope(FrameKind::Function);
                 self.fn_depth += 1;
+                let trying = std::mem::take(&mut self.trying);
 
                 // 함수 경계 진입 시 spawn 컨텍스트 초기화
                 let saved_spawn = self.in_spawn_direct;
@@ -800,12 +824,31 @@ impl Resolver {
 
                 self.in_spawn_direct = saved_spawn;
                 self.spawn_scope_depth = saved_spawn_depth;
+                self.trying = trying;
                 self.fn_depth -= 1;
                 self.pop_scope(true);
                 Some(arity)
             }
 
+            ExprKind::Leave(s) => {
+                self.resolve_stmt(s);
+                None
+            }
+
             ExprKind::Spawn(inner) => {
+                let mut leave = None;
+                walk(Node::Expr(inner), &mut |n| match n {
+                    Node::Expr(Expr { kind: ExprKind::Leave(s), .. }) if !matches!(s.kind, StmtKind::Throw(_)) => {
+                        leave = Some(s.span);
+                        false
+                    }
+                    Node::Expr(Expr { kind: ExprKind::Function(_), .. }) => false,
+                    _ => true,
+                });
+                if let Some(at) = leave {
+                    let msg = "spawn하는 식 안에서는 return·break·continue를 쓸 수 없습니다 — 다른 작업에서 실행됩니다";
+                    self.errors.push(ResolveError::new(msg, at));
+                }
                 let saved_spawn = self.in_spawn_direct;
                 let saved_spawn_depth = self.spawn_scope_depth;
                 self.in_spawn_direct = true;
@@ -836,8 +879,52 @@ impl Resolver {
         self.errors.extend(a.problem(who, args, span).map(|(m, at)| ResolveError::new(m, at)));
     }
 
-    /// 값을 새로 만들 뿐 인자를 바꾸지 않는 빌트인의 결과를 문장에서 버리면 경고 (Phase 47).
-    /// 예: `push(xs, 1)` 단독 문장은 아무 효과가 없다 — Python의 xs.append 습관.
+    /// 이 블록의 마지막 문장은 값으로 쓰인다.
+    fn mark_tail(&mut self, block: &Block) {
+        let Some(last) = block.stmts.last() else { return };
+        self.tails.insert(last.span);
+        match &last.kind {
+            StmtKind::Expr(Expr { kind: ExprKind::Match { arms, .. }, .. }) => {
+                arms.iter().for_each(|a| self.mark_tail(&a.body));
+            }
+            StmtKind::If { then, else_, .. } => {
+                self.mark_tail(then);
+                else_.iter().for_each(|b| self.mark_tail(b));
+            }
+            _ => {}
+        }
+    }
+
+    /// 아무 일도 하지 않는 문장이면 경고: 값만 만드는 식(`x => { x + 1 }`, `a == 1`)과,
+    /// 새 값을 돌려줄 뿐인 빌트인(`push(xs, 1)` — Python의 xs.append 습관, Phase 47).
+    fn warn_discarded(&mut self, expr: &Expr) {
+        use ExprKind::*;
+        let msg = match &expr.kind {
+            Call { .. } => return self.warn_discarded_pure(expr),
+            _ if self.trying => return,
+            Binary { op: BinaryOp::Eq, .. } => "비교한 결과가 버려짐 — 대입하려면 `=`를 쓰세요",
+            Str(_) => "이 글은 아무 일도 하지 않음 — 설명은 `//` 주석으로 쓰세요",
+            Binary { op: BinaryOp::And | BinaryOp::Or | BinaryOp::Coalesce, .. } => return,
+            Int(_)
+            | Float(_)
+            | Bool(_)
+            | Ident(_)
+            | List(_)
+            | Map(_)
+            | Unary { .. }
+            | Binary { .. }
+            | Index { .. }
+            | Field { .. }
+            | OptField { .. }
+            | OptIndex { .. }
+            | Slice { .. }
+            | FString(_)
+            | Function(_) => "이 식의 값이 버려짐 — 함수의 결과로 돌려주려면 `return`을 붙이세요",
+            _ => return,
+        };
+        self.warnings.push(ResolveWarning::new(msg, expr.span));
+    }
+
     fn warn_discarded_pure(&mut self, expr: &Expr) {
         let ExprKind::Call { callee, .. } = &expr.kind else { return };
         let ExprKind::Ident(name) = &callee.kind else { return };

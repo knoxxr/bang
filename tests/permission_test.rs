@@ -183,3 +183,14 @@ fn bang_test_accepts_permission_flags() {
     assert!(allowed.status.success(), "{}", String::from_utf8_lossy(&allowed.stdout));
     let _ = fs::remove_dir_all(&d);
 }
+
+/// 서버를 띄우지 못하면 std/http의 with_server가 멈추지 않고 그 까닭을 던진다 (Phase 75).
+#[test]
+fn with_server_reports_why_it_could_not_listen() {
+    let d = workdir();
+    let src = "let http = import(\"std/http\")\ntry { http.with_server(_ => \"x\", url => print(url)) } catch e { print(e.kind) }\n";
+    fs::write(d.join("s.bang"), src).unwrap();
+    let out = Command::new(BANG).args(["--sandbox", "s.bang"]).current_dir(&d).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "permission\n", "{}", String::from_utf8_lossy(&out.stderr));
+    let _ = fs::remove_dir_all(&d);
+}

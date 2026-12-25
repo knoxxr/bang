@@ -415,7 +415,14 @@ impl Server {
             docs::builtin(&u.name).filter(|_| u.def.is_none() && matches!(u.ty, Type::Prim(crate::ast::Prim::Fn)));
         let (head, body) = match builtin {
             Some((head, sig, _)) => (format!("fn {head}"), docs::fn_text(&sig)),
-            None => docs::var_text(&u.name, &as_var(&u)),
+            None => {
+                let (head, body) = docs::var_text(&u.name, &as_var(&u));
+                let at_def = |(file, at): &(Option<String>, Span)| {
+                    let other = file.as_deref().map(crate::module::source_of);
+                    docs::let_text(other.as_deref().unwrap_or(&source), &Var { at: *at, ..as_var(&u) })
+                };
+                (head, if body.is_empty() { u.def.as_ref().map(at_def).unwrap_or_default() } else { body })
+            }
         };
         let value = format!("```bang\n{head}\n```\n{body}");
         let contents = obj([("kind", text("markdown")), ("value", text(value.trim_end()))]);
@@ -442,8 +449,8 @@ impl Server {
                     let is_fn = matches!(value.kind, crate::ast::ExprKind::Function(_));
                     (vec![name], if is_fn { 12 } else { 13 })
                 }
-                StmtKind::LetUnpack { names, rest, .. } => (names.iter().chain(rest).collect(), 13),
-                StmtKind::LetFields { fields, rest, .. } => (fields.iter().map(|(_, n)| n).chain(rest).collect(), 13),
+                StmtKind::LetUnpack { names, rest, .. } => (names.iter().map(|n| &n.name).chain(rest).collect(), 13),
+                StmtKind::LetFields { fields, rest, .. } => (fields.iter().map(|p| &p.name).chain(rest).collect(), 13),
                 StmtKind::TypeDecl { name, .. } => (vec![name], 23),
                 _ => continue,
             };
@@ -742,15 +749,7 @@ fn param_label(sig: &Sig, q: &typeck::Param) -> String {
 
 fn diagnostic(d: &Diagnostic, source: &str) -> VmValue {
     // 오류 자리의 이름이나 숫자를 끝까지 칠한다
-    let mut at = if d.span.line == 0 { Span::new(1, 1) } else { d.span };
-    // 안 쓴 변수는 선언문이 아니라 그 이름에
-    if let Some(name) = d.message.strip_prefix("사용되지 않은 변수: '").and_then(|m| m.strip_suffix('\'')) {
-        let line = source.split('\n').nth(at.line - 1).unwrap_or("");
-        let same =
-            |c: &str| c.starts_with(name) && !c[name.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_');
-        let found = line.char_indices().enumerate().skip(at.col - 1).find(|(_, (i, _))| same(&line[*i..]));
-        at.col = found.map_or(at.col, |(n, _)| n + 1);
-    }
+    let at = if d.span.line == 0 { Span::new(1, 1) } else { d.span };
     let rest = source.split('\n').nth(at.line - 1).unwrap_or("").chars().skip(at.col.max(1) - 1);
     let len = rest.take_while(|c| c.is_alphanumeric() || *c == '_').count().max(1);
     let message = d.hint.map_or(d.message.clone(), |h| format!("{}\n힌트: {h}", d.message));

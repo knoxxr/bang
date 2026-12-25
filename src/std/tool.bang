@@ -4,11 +4,11 @@
 // 이름·설명·입력 스키마는 함수의 이름·위 주석·매개변수 타입에서 온다.
 // 입력은 부를 때 매개변수 타입으로 검사되므로, 모델이 틀린 값을 주면 도구가 실행되지 않고 에러가 된다.
 
-let kind_of = type
+let _kind_of = type
 
 // 함수(또는 이미 만든 도구 맵) 하나를 도구로 만든다.
 fn of(f) {
-    if kind_of(f) == "Map" {
+    if _kind_of(f) == "Map" {
         if not has(f, "name") or not has(f, "call") {
             throw {kind: "argument", message: f"도구 맵에는 name과 call이 있어야 함 (있는 키: {join(keys(f), ", ")})"}
         }
@@ -17,6 +17,9 @@ fn of(f) {
     let info = fn_info(f)
     if info.name == nil {
         throw {kind: "argument", message: "이름 없는 함수는 도구가 될 수 없음 — fn 이름(...)으로 정의하거나 {name, description, schema, call} 맵을 쓰세요"}
+    }
+    for p in keys(info.params.properties) {
+        if p[0] in "[{" { throw {kind: "argument", message: f"도구의 매개변수에는 이름이 있어야 함: {info.name}의 {p}"} }
     }
     return {
         name: info.name,
@@ -41,7 +44,7 @@ fn all(fs: list) {
 fn of_module(m: map) {
     let out = []
     for name, f in m {
-        if kind_of(f) == "Function" and not name.starts_with("_") and fn_info(f).doc != nil {
+        if _kind_of(f) == "Function" and not name.starts_with("_") and fn_info(f).doc != nil {
             out += [{...of(f), name: name}]
         }
     }
@@ -53,14 +56,15 @@ fn image(data: bytes, media_type: str) {
     return {type: "image", media_type: media_type, data: base64_encode(data)}
 }
 
+// tool.image로 만든 값인가
 fn is_image(v) {
-    return kind_of(v) == "Map" and get(v, "type") == "image" and has(v, "data") and has(v, "media_type")
+    return _kind_of(v) == "Map" and get(v, "type") == "image" and has(v, "data") and has(v, "media_type")
 }
 
 // 돌려준 값을 모델이 읽을 조각들로 나눈다: 글(str) 또는 그림(image) 맵의 리스트
 fn parts(value) {
     if is_image(value) { return [value] }
-    if kind_of(value) == "List" and any(value, is_image) {
+    if _kind_of(value) == "List" and any(value, is_image) {
         let out = []
         for v in value { out += parts(v) }
         return out
@@ -70,7 +74,7 @@ fn parts(value) {
 
 // 값을 글로 바꾼다: str은 그대로, 나머지는 JSON
 fn text(value) {
-    if kind_of(value) == "Str" { return value }
+    if _kind_of(value) == "Str" { return value }
     if value == nil { return "완료 (돌려준 값 없음)" }
     try {
         return json_stringify(value)
@@ -82,7 +86,7 @@ fn text(value) {
 // 도구를 부른다. 실패도 값으로 돌려준다: {ok: true, value} 또는 {ok: false, error: 글}
 fn run(t: map, input) {
     try {
-        if kind_of(input) != "Map" { throw f"입력은 JSON 객체여야 함, {kind_of(input)} 받음" }
+        if _kind_of(input) != "Map" { throw f"입력은 JSON 객체여야 함, {_kind_of(input)} 받음" }
         return {ok: true, value: t.call(input)}
     } catch e {
         return {ok: false, error: error_text(e)}
@@ -91,6 +95,6 @@ fn run(t: map, input) {
 
 // 잡은 에러를 모델이 읽을 글로
 fn error_text(e) {
-    if kind_of(e) == "Map" and has(e, "message") { return str(e.message) }
+    if _kind_of(e) == "Map" and has(e, "message") { return str(e.message) }
     return text(e)
 }

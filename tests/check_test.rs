@@ -95,7 +95,7 @@ fn module_functions_are_checked_like_local_ones() {
 
 #[test]
 fn builtin_arguments_and_results() {
-    one("builtin_arg", "print(split(5, \",\"))\n", "'split' 인자 1 (text): str 기대");
+    one("builtin_arg", "print(split(5, \",\"))\n", "'split' 인자 1 (text): str | bytes 기대");
     one(
         "builtin_option",
         "print(http_get(\"http://a\", {}, {timeout: 5}))\n",
@@ -171,4 +171,34 @@ fn packages_and_bang_path_are_found() {
     fs::write(p.0.join("bang.toml"), "[dependencies]\ngreet = \"https://example.com/greet.git\"\n").unwrap();
     let (_, out) = p.check("src/main.bang");
     assert!(out.contains("bang install로 받으세요"), "{out}");
+}
+
+/// 한 실수는 한 번만, 고칠 곳을 가리켜 알린다 (Phase 75).
+#[test]
+fn syntax_errors_point_at_the_place_to_fix() {
+    let report = |src: &str| {
+        let p = Project::new("syntax", &[("main.bang", src)]);
+        let (_, text) = p.check("main.bang");
+        let heads: Vec<String> = text.lines().filter(|l| l.starts_with('[')).map(String::from).collect();
+        (heads, text)
+    };
+    let one = |src: &str, want: &str| {
+        let (heads, text) = report(src);
+        assert_eq!(heads.len(), 1, "{src}\n{text}");
+        assert!(text.contains(want), "{src}\n{text}");
+    };
+    // 닫지 않은 괄호는 파일 끝이 아니라 연 곳에
+    one("fn a() {\n  if x {\n  let y = 1\n}\nfn b() { print(1) }\n", "[1:8] 파스 오류: '{'를 닫지 않은 채 파일이 끝남");
+    one("print(1)\nlet xs = [1,\n  2\n", "[2:10] 파스 오류: '['를 닫지 않은 채 파일이 끝남");
+    // 소스에 적힌 철자로, 한 줄에 하나씩
+    one("print(1)  print(2)\n", "[1:11] 파스 오류: 문장 끝에 줄바꿈이나 `;` 기대, 'print' 발견");
+    one("print(1 \"둘\")\n", "[1:9] 파스 오류: ',' 또는 ')' 기대, '\"둘\"' 발견");
+    one("let m = {a: 1 b: 2}\n", "[1:15] 파스 오류: ',' 또는 '}' 기대, 'b' 발견");
+    one("for (let i = 0; i < 3; i++) { }\n", "힌트: 반복은 `for i in range(n) { ... }`");
+    // 안 쓴 변수는 그 이름에
+    one("for index in range(2) { print(1) }\n", "[1:5] 경고: 사용되지 않은 변수: 'index'");
+    one("fn f() {\n    let [a, b] = [1, 2]\n    return a\n}\nf()\n", "[2:13] 경고: 사용되지 않은 변수: 'b'");
+    // 화살표 함수가 돌려주는 spawn은 동시에 돌지 않는다
+    one("print([1].map(x => spawn str(x)))\n", "parallel_map(xs, f)");
+    assert_eq!(report("match 1 { 1 => print(1); _ => nil }\n").0.len(), 0);
 }

@@ -2,15 +2,59 @@
 
 use super::prelude::*;
 
-/// 20: split(s, sep)
+/// 20: split(s[, sep[, 횟수]]) — 글이나 바이트
 pub(crate) fn b_split(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    let times = match args.get(2) {
+        None | Some(VmValue::Nil) => usize::MAX - 1,
+        Some(v) => match int_of("split", v, span)? {
+            n if n < 0 => {
+                let msg = format!("split(): 나눌 횟수는 0 이상이어야 함, {n} 발견");
+                return Err(RuntimeError::new(msg, span).with_kind(kind::ARGUMENT));
+            }
+            n => n as usize,
+        },
+    };
+    if let (VmValue::Bytes(b), Some(sep)) = (&args[0], args.get(1)) {
+        let sep = data_arg("split", sep, span)?;
+        if sep.is_empty() {
+            return Err(RuntimeError::new("split: 바이트의 구분자가 비어 있음", span));
+        }
+        let (mut out, mut rest) = (Vec::new(), &b[..]);
+        while let (true, Some(i)) = (out.len() < times, find_bytes(rest, sep)) {
+            out.push(VmValue::Bytes(Arc::new(rest[..i].to_vec())));
+            rest = &rest[i + sep.len()..];
+        }
+        out.push(VmValue::Bytes(Arc::new(rest.to_vec())));
+        return Ok(VmValue::list(out));
+    }
     let s = str_arg("split", &args[0], span)?;
-    let Some(sep) = args.get(1) else {
+    let Some(sep) = args.get(1).filter(|v| !matches!(v, VmValue::Nil)) else {
         // 구분자를 생략하면 공백 덩어리로 나눈다 (빈 조각 없음)
-        return Ok(VmValue::list(s.split_whitespace().map(VmValue::str).collect()));
+        let (mut out, mut rest) = (Vec::new(), s.trim_start());
+        while let (true, Some(i)) = (out.len() < times, rest.find(char::is_whitespace)) {
+            out.push(VmValue::str(&rest[..i]));
+            rest = rest[i..].trim_start();
+        }
+        if !rest.is_empty() {
+            out.push(VmValue::str(rest));
+        }
+        return Ok(VmValue::list(out));
     };
     let sep = str_arg("split", sep, span)?;
-    Ok(VmValue::list(s.split(sep).map(VmValue::str).collect()))
+    Ok(VmValue::list(s.splitn(times + 1, sep).map(VmValue::str).collect()))
+}
+
+/// 바이트 열에서 처음 나오는 자리.
+fn find_bytes(all: &[u8], sub: &[u8]) -> Option<usize> {
+    let Some((first, tail)) = sub.split_first() else { return Some(0) };
+    let mut from = 0;
+    while let Some(i) = all.get(from..)?.iter().position(|b| b == first) {
+        if all[from + i + 1..].starts_with(tail) {
+            return Some(from + i);
+        }
+        from += i + 1;
+    }
+    None
 }
 
 /// 21: join(list, sep)
@@ -77,6 +121,10 @@ pub(crate) fn b_lower(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<Vm
 
 /// 31: find(s, sub) → Int (-1 if not found)
 pub(crate) fn b_find(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    if let VmValue::Bytes(b) = &args[0] {
+        let at = find_bytes(b, data_arg("find", &args[1], span)?);
+        return Ok(VmValue::Int(at.map_or(-1, |i| i as i64)));
+    }
     let s = str_arg("find", &args[0], span)?;
     let sub = str_arg("find", &args[1], span)?;
     let idx = s.find(sub).map(|b| s[..b].chars().count() as i64).unwrap_or(-1);

@@ -77,6 +77,7 @@ static BV BV_str(const char* s){ BV v; v.tag=BT_STR; v.s=(char*)s; return v; }
 /* VM과 같은 의미를 지키는 런타임 (Phase 58). 에러는 VM의 "잡히지 않은 에러"와 같이 stderr + exit 1. */
 /* 에러 위치 (Phase 61): 실패할 수 있는 연산 직전에 소스 위치를 기록하고, 원본 줄을 VM처럼 보여 준다 */
 static int bv_pos_l = 0, bv_pos_c = 0;
+static const unsigned bv_wide[][2] = {@WIDE@};
 static const char* const* bv_src = NULL;
 static int bv_src_n = 0;
 static void bv_fail(const char* msg) {
@@ -84,8 +85,19 @@ static void bv_fail(const char* msg) {
     if (bv_pos_l <= 0) { fprintf(stderr, "런타임 오류: %s\n", msg); exit(1); }
     const char* line = (bv_src && bv_pos_l <= bv_src_n) ? bv_src[bv_pos_l - 1] : NULL;
     if (!line) { fprintf(stderr, "[%d:%d] 런타임 오류: %s\n", bv_pos_l, bv_pos_c, msg); exit(1); }
-    fprintf(stderr, "[%d:%d] 런타임 오류: %s\n  |\n%3d | %s\n  | %*s^\n",
-            bv_pos_l, bv_pos_c, msg, bv_pos_l, line, bv_pos_c - 1, "");
+    int g = snprintf(NULL, 0, "%d", bv_pos_l); if (g < 3) g = 3;
+    fprintf(stderr, "[%d:%d] 런타임 오류: %s\n%*s |\n%*d | %s\n%*s | ", bv_pos_l, bv_pos_c, msg, g, "", g, bv_pos_l, line, g, "");
+    /* 화면에서 차지하는 칸만큼 띄운다 (diagnostics.rs와 같음) */
+    const unsigned char* p = (const unsigned char*)line;
+    for (int i = 1; i < bv_pos_c; i++) {
+        unsigned c = *p; int n = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4, w = 1;
+        if (n > 1) { c &= 0x7F >> n; for (int k = 1; k < n; k++) c = c << 6 | (p[k] & 0x3F); }
+        if (*p) p += n;
+        if ((c >= 0x300 && c <= 0x36F) || (c >= 0x200B && c <= 0x200D) || (c >= 0xFE00 && c <= 0xFE0F)) w = 0;
+        for (size_t k = 0; k < sizeof bv_wide / sizeof *bv_wide; k++) if (c >= bv_wide[k][0] && c <= bv_wide[k][1]) w = 2;
+        fputs(c == '\t' ? "\t" : w == 2 ? "  " : w == 1 ? " " : "", stderr);
+    }
+    fputs("^\n", stderr);
     exit(1);
 }
 static const char* bv_tname(BV v) {
@@ -781,6 +793,10 @@ impl Transpiler {
                 self.err("AOT: ?. 접근 미지원", sp);
                 "BNIL".into()
             }
+            ExprKind::Leave(_) => {
+                self.err("AOT: 식 자리의 throw·return·break·continue 미지원 (문장으로 쓰세요)", sp);
+                "BNIL".into()
+            }
             ExprKind::Match { .. } => {
                 self.err("AOT: match 미지원 (if / else if 사용)", sp);
                 "BNIL".into()
@@ -883,7 +899,8 @@ impl Transpiler {
         self.collect_fns(&prog.stmts);
 
         // 2. 런타임 헤더 emit
-        self.push_raw(C_RUNTIME);
+        let wide: Vec<String> = crate::diagnostics::WIDE.iter().map(|(a, b)| format!("{{{a:#x}, {b:#x}}}")).collect();
+        self.push_raw(&C_RUNTIME.replace("@WIDE@", &wide.join(", ")));
         self.push_raw("\n");
 
         // 3. 전방 선언
@@ -1013,6 +1030,25 @@ mod tests {
         ] {
             let errs = transpile(&parse(src)).expect_err(src);
             assert!(errs.iter().any(|e| e.to_string().contains("타입 힌트")), "{src}: {errs:?}");
+        }
+    }
+
+    /// Phase 68·75의 문법은 모두 명확한 에러로 거절한다 — 조용히 다르게 도는 일이 없게.
+    #[test]
+    fn test_transpile_rejects_newer_syntax() {
+        for src in [
+            "fn f(x) { return x ?? throw \"no\" }\nprint(f(1))",
+            "fn f(x) { let y = x or return 1\nreturn y }\nprint(f(1))",
+            "fn f({a}) { return a }\nprint(f({a: 1}))",
+            "let {a = 1} = {}\nprint(a)",
+            "let [a, b = 2] = [1]\nprint(a, b)",
+            "for {a} in [{a: 1}] { print(a) }",
+            "print(match 1 { 1 => 2 })",
+            "print((x => {x})(1))",
+            "spawn print(1)",
+        ] {
+            let errs = transpile(&parse(src)).expect_err(src);
+            assert!(errs.iter().any(|e| e.to_string().contains("미지원")), "{src}: {errs:?}");
         }
     }
 

@@ -206,7 +206,9 @@ fn omit(map: map, key: str | int, ...keys: list[str | int]) -> map {}
 // 구분자로 나눈다. 구분자를 생략하면 공백 덩어리로 나누고 앞뒤 공백은 무시한다.
 //   split("a,b,,c", ",")  // → [a, b, , c]
 //   split("  a  b ")  // → [a, b]
-fn split(text: str, separator: str = nil) -> list[str] {}
+//   split(bytes_from_str("a--b"), "--").map(bytes_to_str)  // → [a, b]
+//   split("a=b=c", "=", 1)  // → [a, b=c]
+fn split(text: str | bytes, separator: str | bytes = nil, times: int = nil) -> list[str] | list[bytes] {}
 
 // 구분자를 사이에 넣어 하나의 글로 잇는다. 원소는 print처럼 글로 바꾼다.
 //   join([1, 2, 3], "-")  // → 1-2-3
@@ -248,9 +250,9 @@ fn upper(text: str) -> str {}
 //   lower("ABC")  // → abc
 fn lower(text: str) -> str {}
 
-// 처음 나오는 위치(글자 수). 없으면 -1.
+// 처음 나오는 위치(글자 수, 바이트면 바이트 수). 없으면 -1.
 //   find("가나다", "다")  // → 2
-fn find(text: str, sub: str) -> int {}
+fn find(text: str | bytes, sub: str | bytes) -> int {}
 
 // 한 글자씩의 리스트.
 //   chars("한글")  // → [한, 글]
@@ -510,6 +512,15 @@ fn hash(algorithm: "sha256" | "sha512" | "sha1" | "md5", data: str | bytes) -> b
 // 키로 만든 메시지 인증 코드.
 //   len(hmac("sha256", "키", "내용"))  // → 32
 fn hmac(algorithm: "sha256" | "sha512" | "sha1" | "md5", key: str | bytes, data: str | bytes) -> bytes {}
+
+// 암호를 저장할 글로 바꾼다 (PBKDF2-HMAC-SHA256). 부를 때마다 다른 소금을 섞으므로 결과가 매번 다르다.
+// 일부러 느리다: 기본 반복 60만 번에 수백 밀리초가 걸린다.
+//   password_hash("비밀", 1000).starts_with("pbkdf2_sha256$1000$")  // → true
+fn password_hash(password: str | bytes, rounds: int = 600_000) -> str {}
+
+// 암호가 password_hash로 만든 글과 맞는가.
+//   password_verify("비밀", password_hash("비밀", 1000))  // → true
+fn password_verify(password: str | bytes, hashed: str) -> bool {}
 
 // base64 글로. "url"을 주면 주소에 써도 되는 글자만 쓴다.
 //   base64_encode("hi")  // → aGk=

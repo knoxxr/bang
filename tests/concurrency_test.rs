@@ -250,7 +250,7 @@ try { int("9", 8) } catch e { print(e.kind, e.message) }
 let fs = [split]
 try { fs[0]() } catch e { print(e.kind, e.message) }
 "#;
-    let want = "255 5 -7 3.14 3\nnil [a, b, c] [2, 3] [[1, a], [2, b]]\n{\n  \"a\": [\n    1,\n    {\n      \"b\": null\n    }\n  ],\n  \"c\": [],\n  \"d\": {}\n}\nvalue int 변환 실패: '9' (8진법)\nargument split(): 1~2개 인자 필요, 0개 전달\n";
+    let want = "255 5 -7 3.14 3\nnil [a, b, c] [2, 3] [[1, a], [2, b]]\n{\n  \"a\": [\n    1,\n    {\n      \"b\": null\n    }\n  ],\n  \"c\": [],\n  \"d\": {}\n}\nvalue int 변환 실패: '9' (8진법)\nargument split(): 1~3개 인자 필요, 0개 전달\n";
     quick("widened", src, want);
 }
 
@@ -270,4 +270,118 @@ print(len(r.stdout), len(r.stderr))
 try { proc_run(["true"], {shell: true}) } catch e { print(e.kind) }
 "#;
     quick("proc", src, "입력\n[/, 3]\n0\n3000000 3000000\nargument\n");
+}
+
+/// 결과를 받지 않는 자식의 실패는 부모가 다른 작업을 기다리는 곳에서 바로 던져진다 (Phase 75).
+#[test]
+fn an_unheld_failure_reaches_a_waiting_parent() {
+    let src = r#"
+fn bad(ch, n) { for i in range(n) { send(ch, i) }; sleep(1); throw f"실패 {n}" }
+fn collect(n) {
+    let ch = channel()
+    spawn bad(ch, n)
+    let got = []
+    try { for v in ch { got += [v] } } catch e { got += [e] }
+    return got
+}
+for _ in range(30) { assert_eq(collect(3), [0, 1, 2, "실패 3"]) }    // 이미 온 값은 먼저, 에러는 한 번만
+
+fn feed() {
+    let ch = channel(1)
+    spawn fn() { recv(ch); throw "소비자" }()
+    while true { send(ch, 1) }
+}
+for _ in range(30) { try { feed() } catch e { assert_eq(e, "소비자") } }
+
+// Future를 기다리던 중이면 그 Future는 그대로 남는다
+fn waiter() {
+    let ch = channel()
+    spawn fn() { sleep(1); throw "생산자" }()
+    let r = spawn recv(ch)
+    let seen = nil
+    try { wait(r) } catch e { seen = e }
+    send(ch, 42)
+    return [seen, wait(r)]
+}
+for _ in range(50) { assert_eq(waiter(), ["생산자", 42]) }
+
+fn thrown(f) { try { return f() } catch e { return e } }
+let shut = channel()
+fn dying(why) { spawn fn() { sleep(1); throw why }() }
+for _ in range(20) {
+    assert_eq(thrown(() => { spawn fn() { throw "s" }(); select([shut, channel()]) }), "s")
+    assert_eq(thrown(() => { spawn fn() { throw "t" }(); timeout(60000, () => recv(shut)) }), "t")
+    assert_eq(thrown(() => { spawn fn() { throw "p" }(); parallel_map([1, 2], _ => recv(shut)) }), "p")
+    assert_eq(thrown(() => { spawn fn() { throw "r" }(); race([() => recv(shut)]) }), "r")
+    assert_eq(thrown(() => { parallel { spawn fn() { throw "b" }(); recv(shut) } }), "b")
+}
+
+// 결과를 받아 둔 작업의 실패는 끼어들지 않는다
+fn held() {
+    let ch = channel()
+    let f = spawn fn() { throw "보관" }()
+    spawn fn() { sleep(5); send(ch, 1) }()
+    return [recv(ch), thrown(() => wait(f))]
+}
+for _ in range(20) { assert_eq(held(), [1, "보관"]) }
+print("다 봄")
+dying("끝")
+"#;
+    let (code, out, err, took) = cli("unheld", &[], src);
+    assert_eq!((code, out.as_str()), (Some(1), "다 봄\n"), "{err}");
+    assert!(err.contains("잡히지 않은 예외: 끝"), "{err}");
+    assert!(took < Duration::from_secs(20), "{took:?}");
+}
+
+/// 모든 작업이 서로를 기다리면 멈추는 대신 에러 (Phase 75).
+#[test]
+fn deadlocks_are_errors() {
+    let src = r#"
+fn kind(f) { try { return f() } catch e { return get(e, "kind", e) } }
+print(kind(() => recv(channel())))
+print(kind(() => { let c = channel(1); send(c, 1); send(c, 2) }))
+print(kind(() => select([channel(), channel()])))
+print(kind(() => { let c = channel(); return parallel_map([1, 2], _ => recv(c)) }))
+print(kind(() => { let c = channel(); return race([() => recv(c), () => recv(c)]) }))
+// 닫는 것을 잊은 일꾼들
+print(kind(() => {
+    let jobs = channel()
+    let workers = []
+    for _ in range(3) { workers += [spawn fn() { for j in jobs { print("일", j) } }()] }
+    send(jobs, 1)
+    for w in workers { wait(w) }
+}))
+// 받아 둔 작업이 실패한 탓이면 그 에러
+print(kind(() => {
+    let c = channel(1)
+    let reader = spawn fn() { recv(c); return {}.없음 }()
+    for i in range(5) { send(c, i) }
+    return wait(reader)
+}))
+// 시한·sleep·취소는 스스로 풀리므로 교착이 아니다
+print(kind(() => timeout(30, () => recv(channel()))))
+print(kind(() => {
+    let c = channel()
+    let f = spawn fn() { sleep(30); send(c, "늦은 값") }()
+    let v = recv(c)
+    wait(f)
+    return [v]
+}))
+// 바쁘게 주고받아도 거짓 경보가 없다
+let [a, b] = [channel(), channel(2)]
+let echo = spawn fn() { for x in a { send(b, x) } }()
+let total = 0
+for i in range(5000) { send(a, i); total += recv(b) }
+close(a)
+wait(echo)
+print(total, sum(parallel_map(range(200), x => { let c = channel(); spawn send(c, x); return recv(c) })))
+let c = channel()
+spawn fn() { for v in c { print(v) } }()
+send(c, "끝")
+"#;
+    let (code, out, err, took) = cli("deadlock", &[], src);
+    let want = "deadlock\ndeadlock\ndeadlock\ndeadlock\ndeadlock\n일 1\ndeadlock\nkey\ntimeout\n[늦은 값]\n12497500 19900\n끝\n";
+    assert_eq!((code, out.as_str()), (Some(1), want), "{err}");
+    assert!(err.contains("교착") && err.contains("close(ch)"), "{err}");
+    assert!(took < Duration::from_secs(15), "{took:?}");
 }

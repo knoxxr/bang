@@ -2,7 +2,7 @@
 //
 // 소스 코드 문자열을 Token 스트림으로 변환한다.
 // 줄바꿈을 Go-style로 자동 삽입: 종결 가능한 토큰 뒤의 \n →
-// Newline 토큰 하나로 병합. `(` `[` 안에서는 억제.
+// Newline 토큰 하나로 병합. `(` `[` 안에서는 억제. `;`도 같은 토큰이 된다.
 
 pub mod token;
 
@@ -75,6 +75,53 @@ pub struct Lexer {
     token_line: usize,
     /// 그 줄의 뒤에 붙은 주석
     tail: Option<Box<str>>,
+}
+
+/// 글 묶음(`"""` 뒤에서 줄을 바꾼 문자열)의 한 줄.
+struct BlockLine {
+    /// 몇 번째 조각의 몇 번째 바이트에서 시작하는가
+    part: usize,
+    at: usize,
+    /// 앞의 공백 글자 수
+    indent: usize,
+    /// 앞에 줄바꿈이 있다 (줄 끝의 `\`로 이은 줄이면 없다)
+    newline: bool,
+    blank: bool,
+    /// 닫는 `"""`만 있는 줄
+    close: bool,
+}
+
+/// 글 묶음에서 첫 줄바꿈, 닫는 따옴표만 있는 마지막 줄, 글이 있는 줄들의 공통 들여쓰기를 뺀다.
+fn dedent(parts: &mut Vec<FStrPart>, block: Option<Vec<BlockLine>>) {
+    let Some(lines) = block else { return };
+    let indent_of = |l: &BlockLine| match parts.get(l.part) {
+        Some(FStrPart::Lit(s)) => s.get(l.at..l.at + l.indent).unwrap_or_default().to_string(),
+        _ => String::new(),
+    };
+    let mut common: Option<String> = None;
+    for l in lines.iter().filter(|l| !l.blank && !l.close) {
+        let own = indent_of(l);
+        common = Some(match common {
+            Some(c) => c.chars().zip(own.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a).collect(),
+            None => own,
+        });
+    }
+    let common = common.map_or(0, |c| c.len());
+    for (i, l) in lines.iter().enumerate().rev() {
+        let Some(FStrPart::Lit(s)) = parts.get_mut(l.part) else { continue };
+        if l.close {
+            s.truncate(if l.newline && i > 0 { l.at - 1 } else { l.at });
+        } else {
+            s.replace_range(l.at..l.at + common.min(l.indent), "");
+        }
+        if i == 0 {
+            s.replace_range(..l.at.min(s.len()), "");
+        }
+    }
+    parts.retain(|p| !matches!(p, FStrPart::Lit(s) if s.is_empty()));
+    if parts.is_empty() {
+        parts.push(FStrPart::Lit(String::new()));
+    }
 }
 
 impl Lexer {
@@ -163,6 +210,24 @@ impl Lexer {
                 }
                 tokens.push(Token::new(TokenKind::Eof, self.span()));
                 break;
+            }
+
+            // `;`는 줄바꿈과 같다: 문장을 끝낸다. 끝낼 문장이 없는 곳(식의 가운데, `(`·`[` 안)에서는 오류.
+            if self.peek() == ';' && self.newlines_active() {
+                let span = self.span();
+                match &last_kind {
+                    None | Some(TokenKind::Newline | TokenKind::LBrace) => {
+                        self.advance();
+                        continue;
+                    }
+                    Some(k) if Self::is_newline_terminable(k) => {
+                        self.advance();
+                        tokens.push(Token::new(TokenKind::Newline, span));
+                        last_kind = Some(TokenKind::Newline);
+                        continue;
+                    }
+                    _ => {}
+                }
             }
 
             let result = match self.peek() {
@@ -454,6 +519,7 @@ impl Lexer {
         }
 
         let mut value = String::new();
+        let mut block = if triple { self.text_block() } else { None };
 
         loop {
             if self.is_at_end() || (!triple && self.peek() == '\n') {
@@ -462,11 +528,20 @@ impl Lexer {
 
             let ch = self.advance();
             match ch {
+                '\r' if triple && self.peek() == '\n' => {}
+                '\n' => {
+                    value.push('\n');
+                    self.line_start(&mut block, 0, value.len(), true);
+                }
                 '"' if triple => {
                     if self.peek() == '"' && self.peek_next() == '"' {
                         self.advance();
                         self.advance();
-                        return Ok(Token::new(TokenKind::Str(value), start));
+                        let mut parts = vec![FStrPart::Lit(value)];
+                        dedent(&mut parts, block);
+                        let value =
+                            parts.into_iter().find_map(|p| if let FStrPart::Lit(s) = p { Some(s) } else { None });
+                        return Ok(Token::new(TokenKind::Str(value.unwrap_or_default()), start));
                     }
                     value.push('"');
                 }
@@ -478,6 +553,7 @@ impl Lexer {
                     let esc_span = self.span();
                     let esc = self.advance();
                     match esc {
+                        '\n' if triple => self.line_start(&mut block, 0, value.len(), false),
                         'n' => value.push('\n'),
                         't' => value.push('\t'),
                         'r' => value.push('\r'),
@@ -508,12 +584,18 @@ impl Lexer {
         }
         let mut parts: Vec<FStrPart> = Vec::new();
         let mut lit = String::new();
+        let mut block = if triple { self.text_block() } else { None };
         loop {
             if self.is_at_end() || (!triple && self.peek() == '\n') {
                 return Err(self.error(LexErrorKind::UnterminatedString, start.line, start.col));
             }
             let ch = self.advance();
             match ch {
+                '\r' if triple && self.peek() == '\n' => {}
+                '\n' => {
+                    lit.push('\n');
+                    self.line_start(&mut block, parts.len(), lit.len(), true);
+                }
                 '"' if !triple => break,
                 '"' if self.peek() == '"' && self.peek_next() == '"' => {
                     self.advance();
@@ -530,7 +612,9 @@ impl Lexer {
                 }
                 '}' => return Err(bad(self, "짝 없는 '}' — 글자 중괄호는 '}}'로 쓰세요")),
                 '{' => {
-                    if !lit.is_empty() {
+                    if !lit.is_empty()
+                        || block.as_ref().is_some_and(|b| b.last().is_some_and(|l| l.part == parts.len()))
+                    {
                         parts.push(FStrPart::Lit(std::mem::take(&mut lit)));
                     }
                     let (line, col) = (self.line, self.col);
@@ -602,6 +686,7 @@ impl Lexer {
                     let esc_span = self.span();
                     let esc = self.advance();
                     match esc {
+                        '\n' if triple => self.line_start(&mut block, parts.len(), lit.len(), false),
                         'n' => lit.push('\n'),
                         't' => lit.push('\t'),
                         'r' => lit.push('\r'),
@@ -617,7 +702,25 @@ impl Lexer {
         if !lit.is_empty() || parts.is_empty() {
             parts.push(FStrPart::Lit(lit));
         }
+        dedent(&mut parts, block);
         Ok(Token::new(TokenKind::FStr(parts), start))
+    }
+
+    /// 여는 `"""` 바로 뒤에서 줄이 바뀌면 글 묶음이다 (Phase 75): 첫 줄바꿈과 공통 들여쓰기를 뺀다.
+    fn text_block(&self) -> Option<Vec<BlockLine>> {
+        let rest = self.source.get(self.pos..).unwrap_or_default();
+        let c = rest.iter().find(|c| !matches!(c, ' ' | '\t' | '\r'));
+        (c == Some(&'\n')).then(Vec::new)
+    }
+
+    /// 글 묶음의 새 줄: 조각 part의 at 글자부터다. 들여쓴 폭과 줄의 종류를 앞질러 본다.
+    fn line_start(&self, block: &mut Option<Vec<BlockLine>>, part: usize, at: usize, newline: bool) {
+        let Some(lines) = block else { return };
+        let rest = self.source.get(self.pos..).unwrap_or_default();
+        let indent = rest.iter().take_while(|c| matches!(c, ' ' | '\t')).count();
+        let after = &rest[indent..];
+        let blank = matches!(after.first(), Some('\n')) || after.starts_with(&['\r', '\n']);
+        lines.push(BlockLine { part, at, indent, newline, blank, close: after.starts_with(&['"'; 3]) });
     }
 
     // =========================================================================
@@ -1047,6 +1150,40 @@ mod tests {
         assert_eq!(kinds_no_eof("\"\"\"a\n\"b\"\\t\"\"\""), vec![TokenKind::Str("a\n\"b\"\t".into())]);
         assert_eq!(kinds_no_eof("\"\""), vec![TokenKind::Str(String::new())]);
         assert!(Lexer::new("\"\"\"never closed").tokenize().is_err());
+    }
+
+    #[test]
+    fn test_text_block() {
+        let q = "\"\"\"";
+        let str_of = |body: &str| match &kinds_no_eof(&format!("{q}{body}{q}"))[..] {
+            [TokenKind::Str(s)] => s.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(str_of("\n    a\n      b\n\n    c\n    "), "a\n  b\n\nc");
+        // 닫는 따옴표만 있는 줄은 기준이 아니다. 글 뒤에 붙으면 마지막 줄도 글이다
+        assert_eq!(str_of("\n    a\n  "), "a");
+        assert_eq!(str_of("\n  a\n        "), "a");
+        assert_eq!(str_of("  \n    a\n   b"), " a\nb");
+        // 빈 줄은 기준이 아니고, 남는 공백은 그대로 둔다
+        assert_eq!(str_of("\n  a\n \n     \n  b\n"), "a\n\n   \nb");
+        assert_eq!(str_of("\n"), "");
+        assert_eq!(str_of("\n\n"), "");
+        assert_eq!(str_of("\n  "), "");
+        // 줄 끝의 \는 줄을 잇는다. 적은 \n·\t는 들여쓰기가 아니라 글이다
+        assert_eq!(str_of("\n  a \\\n  b\n  \\tc\n  "), "a b\n\tc");
+        assert_eq!(str_of("\r\n  a\r\n  b\r\n  "), "a\nb");
+        // 여는 따옴표 뒤에 글이 있으면 적은 그대로다
+        assert_eq!(str_of("a\n  b\n"), "a\n  b\n");
+        let f = kinds_no_eof(&format!("f{q}\n    <{{x}}>\n      {{y}}\n    {{z}}\n    {q}"));
+        let [TokenKind::FStr(parts)] = &f[..] else { panic!("{f:?}") };
+        let shown: Vec<String> = parts
+            .iter()
+            .map(|p| match p {
+                FStrPart::Lit(s) => format!("{s:?}"),
+                FStrPart::Expr { src, .. } => src.clone(),
+            })
+            .collect();
+        assert_eq!(shown, ["\"<\"", "x", "\">\\n  \"", "y", "\"\\n\"", "z"]);
     }
 
     #[test]

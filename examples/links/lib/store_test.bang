@@ -1,0 +1,55 @@
+let store = import("store.bang")
+
+fn _filled() {
+    let db = store.open(":memory:")
+    store.add(db, {url: "https://a.example/", title: "가", tags: ["언어", " Rust "]})
+    store.add(db, {url: "https://b.example/", tags: ["rust"]})
+    return db
+}
+
+fn test_add_and_search() {
+    let db = _filled()
+    assert_eq(store.search(db).map(l => l.title), ["b.example", "가"])
+    assert_eq(store.search(db, "a.ex").map(l => l.tags), [["rust", "언어"]])
+    assert_eq(len(store.search(db, "", "rust")), 2)
+    assert_eq(store.search(db, "", "없음"), [])
+    assert_eq(store.tag_counts(db), [{name: "rust", count: 2}, {name: "언어", count: 1}])
+}
+
+fn test_same_url_only_adds_tags() {
+    let db = _filled()
+    let again = store.add(db, {url: "https://a.example/", title: "다른 제목", tags: ["새것"]})
+    assert_eq([again.id, again.title, again.tags], [1, "가", ["rust", "새것", "언어"]])
+}
+
+fn test_remove_takes_tags_along() {
+    let db = _filled()
+    assert(store.remove(db, 1))
+    assert(not store.remove(db, 1))
+    assert_eq(store.find(db, 1), nil)
+    assert_eq(store.tag_counts(db), [{name: "rust", count: 1}])
+}
+
+fn test_rejects_other_schemes() {
+    let db = store.open(":memory:")
+    try {
+        store.add(db, {url: "ftp://a.example/"})
+        throw "에러가 나야 한다"
+    } catch e {
+        assert_eq(e.kind, "invalid")
+    }
+    assert_eq(store.search(db), [])
+}
+
+fn test_reopening_keeps_data() {
+    let dir = temp_dir()
+    let path = path_join(dir, "links.db")
+    try {
+        let first = store.open(path)
+        store.add(first, {url: "https://a.example/"})
+        db_close(first)
+        assert_eq(len(store.search(store.open(path))), 1)
+    } finally {
+        dir_remove(dir, true)
+    }
+}

@@ -312,13 +312,13 @@ pub enum StmtKind {
     /// `let [a, b] = expr` — 리스트 분해 선언 (Phase 47). 길이가 다르면 런타임 에러.
     /// `let [a, ...rest] = expr`면 나머지를 rest에 담는다 (Phase 68).
     LetUnpack {
-        names: Vec<String>,
+        names: Vec<Item>,
         rest: Option<String>,
         value: Expr,
     },
     /// `let {name, age: a, ...rest} = expr` — 맵 분해 선언 (Phase 68). 없는 키는 에러
     LetFields {
-        fields: Vec<(MapKey, String)>,
+        fields: Vec<Pick>,
         rest: Option<String>,
         value: Expr,
     },
@@ -359,6 +359,39 @@ pub enum StmtKind {
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
+}
+
+/// 리스트에서 꺼내 이름에 담는 한 자리: `name`, `name = 기본값` (원소가 모자랄 때 — Phase 75)
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub name: String,
+    pub default: Option<Expr>,
+}
+
+/// 소스에 적은 모양 (기본값은 `?`로 줄인다)
+impl std::fmt::Display for Item {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}{}", self.name, if self.default.is_some() { "?" } else { "" })
+    }
+}
+
+/// 맵에서 꺼내 이름에 담는 한 자리: `name`, `키: name`, `name = 기본값` (키가 없을 때 — Phase 75)
+#[derive(Debug, Clone)]
+pub struct Pick {
+    pub key: MapKey,
+    pub name: String,
+    pub default: Option<Expr>,
+}
+
+/// 소스에 적은 모양 (기본값은 `?`로 줄인다)
+impl std::fmt::Display for Pick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.key {
+            MapKey::Ident(k) if *k == self.name => write!(f, "{k}")?,
+            k => write!(f, "{}: {}", k.as_str(), self.name)?,
+        }
+        f.write_str(if self.default.is_some() { "?" } else { "" })
+    }
 }
 
 /// 맵 리터럴 키: 문자열 리터럴 또는 식별자(→문자열 키)
@@ -536,6 +569,8 @@ pub enum ExprKind {
         subject: Box<Expr>,
         arms: Vec<MatchArm>,
     },
+    /// 식 자리의 `throw 식`·`return [식]`·`break`·`continue` — `find(id) ?? return` (Phase 75). 값을 내지 않고 떠난다
+    Leave(Box<Stmt>),
     /// `f"..."` 보간 문자열 (Phase 50): 글자 조각과 `{식[:형식]}` 조각을 이어 붙인 문자열.
     FString(Vec<FStringPart>),
     /// `if c { a } else { b }` 식 (Phase 47). 각 갈래의 마지막 문장(식)이 값. else 필수.
@@ -596,13 +631,14 @@ fn dump_stmt(out: &mut String, stmt: &Stmt, depth: usize) {
             dump_expr(out, value, depth + 1);
         }
         StmtKind::LetFields { fields, rest, value } => {
-            let names: Vec<String> = fields.iter().map(|(k, n)| format!("{}: {n}", k.as_str())).collect();
+            let names: Vec<String> = fields.iter().map(Pick::to_string).collect();
             let rest = rest.as_ref().map(|r| format!(", ...{r}")).unwrap_or_default();
             let at = stmt.span;
             out.push_str(&format!("{pad}LetFields {{{}{rest}}} [{}:{}]\n", names.join(", "), at.line, at.col));
             dump_expr(out, value, depth + 1);
         }
         StmtKind::LetUnpack { names, rest, value } => {
+            let names: Vec<String> = names.iter().map(Item::to_string).collect();
             let rest = rest.as_ref().map(|r| format!(", ...{r}")).unwrap_or_default();
             let at = stmt.span;
             out.push_str(&format!("{pad}LetUnpack [{}{rest}] [{}:{}]\n", names.join(", "), at.line, at.col));
@@ -749,6 +785,7 @@ fn dump_expr(out: &mut String, expr: &Expr, depth: usize) {
             out.push_str(&format!("{pad}NamedArg({name})\n"));
             dump_expr(out, value, depth + 1);
         }
+        ExprKind::Leave(s) => dump_stmt(out, s, depth),
         ExprKind::Match { subject, arms } => {
             out.push_str(&format!("{pad}Match\n"));
             dump_expr(out, subject, depth + 1);

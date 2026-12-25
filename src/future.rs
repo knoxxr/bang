@@ -4,13 +4,14 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
+use crate::deadlock::{self, Busy, InJob, On};
 use crate::isolate::{contains_closure, isolate_result};
-use crate::runtime::RuntimeError;
-use crate::task::{self, Poke, TaskCtl};
+use crate::runtime::{kind, RuntimeError};
+use crate::task::{self, Children, Poke, TaskCtl};
 use crate::value::VmValue;
 
 pub type TaskResult = Result<VmValue, RuntimeError>;
-type Job = Box<dyn FnOnce() -> TaskResult + Send>;
+type Job = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
 struct State {
@@ -32,6 +33,8 @@ pub struct VmFuture {
     /// 에러 결과를 누군가 이미 받아 봤는가 — 스코프 조인이 같은 에러를 두 번 던지지 않게.
     observed: AtomicBool,
     ctl: Arc<TaskCtl>,
+    /// 실패를 알릴 부모와, 부모가 결과를 받아 두었는가
+    parent: Option<(Arc<Children>, bool)>,
 }
 
 impl Poke for VmFuture {
@@ -78,7 +81,7 @@ impl fmt::Debug for VmFuture {
 }
 
 impl VmFuture {
-    fn make(source: Option<Arc<VmFuture>>, ctl: Arc<TaskCtl>) -> Arc<Self> {
+    fn make(source: Option<Arc<VmFuture>>, ctl: Arc<TaskCtl>, parent: Option<(Arc<Children>, bool)>) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State::default()),
             ready: Condvar::new(),
@@ -86,18 +89,28 @@ impl VmFuture {
             source,
             observed: AtomicBool::new(false),
             ctl,
+            parent,
         })
     }
 
     pub fn new() -> Arc<Self> {
-        Self::make(None, TaskCtl::new())
+        Self::make(None, TaskCtl::new(), None)
+    }
+
+    /// 지금 작업의 자식 (spawn). held = 부모가 결과를 받아 두는가 (문장으로 쓴 spawn이면 아니다).
+    pub(crate) fn child(held: bool) -> Arc<Self> {
+        let parent = task::current().map(|c| (c.children().clone(), held));
+        if let Some((p, held)) = &parent {
+            p.started(*held);
+        }
+        Self::make(None, TaskCtl::new(), parent)
     }
 
     /// 다른 작업으로 넘기는 Future. 결과 안의 클로저 상태가 작업 사이에 공유되지 않게 한다.
     pub(crate) fn derived(src: &Arc<VmFuture>) -> Arc<Self> {
         let root = src.source.clone().unwrap_or_else(|| src.clone());
         let ctl = root.ctl.clone();
-        Self::make(Some(root), ctl)
+        Self::make(Some(root), ctl, None)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -111,11 +124,18 @@ impl VmFuture {
     /// 일을 맡긴다: 풀에서 실행하되, 시작하기 전에 누가 결과를 기다리면 그 스레드가 직접 실행한다.
     /// 그래서 기다리는 작업이 풀을 가득 채워도 (재귀적으로 spawn하는 분할 정복 등) 멈추지 않는다.
     pub(crate) fn start(self: &Arc<Self>, job: impl FnOnce() -> TaskResult + Send + 'static) {
+        let busy = Busy::new();
+        let me = self.clone();
+        // 끝났다고 세기 전에 결과를 알려야 한다 — 그래서 busy는 맨 나중에 버려진다
+        let job = move || {
+            let _busy = busy;
+            me.run(job);
+        };
         *self.job.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(job));
         let f = self.clone();
         crate::scheduler::global().spawn_task(move || {
             if let Some(job) = f.take_job() {
-                f.run(job);
+                job();
             }
         });
     }
@@ -124,11 +144,15 @@ impl VmFuture {
         self.job.lock().unwrap_or_else(|p| p.into_inner()).take()
     }
 
-    fn run(&self, job: Job) {
+    fn run(self: &Arc<Self>, job: impl FnOnce() -> TaskResult) {
+        let _job = InJob::enter();
         // 런타임 버그로 스레드가 죽어도 기다리는 쪽이 영원히 멈추지 않게 에러로 바꾼다
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
             .unwrap_or_else(|_| Err(RuntimeError::no_span("내부 오류: 작업이 비정상 종료됨")));
         self.complete(r);
+        if let Some((p, held)) = &self.parent {
+            p.finished(self, *held);
+        }
     }
 
     /// 끝났는가 (기다리지 않음).
@@ -177,7 +201,7 @@ impl VmFuture {
 
     /// 값으로 꺼내기 (자동 대기·wait). 에러를 받으면 "받아 봤음"으로 표시한다.
     pub fn resolve(self: &Arc<Self>) -> TaskResult {
-        let r = self.wait_result()?;
+        let r = self.wait_result(true)?;
         if r.is_err() {
             // 이 작업이 멈추면서 자식까지 취소된 것이면, 자식의 에러가 아니라 이 작업이 멈춘 까닭을 알린다
             task::check_cancel()?;
@@ -198,10 +222,23 @@ impl VmFuture {
         !self.observed.load(Ordering::SeqCst) && matches!(&self.lock().result, Some(Err(_)))
     }
 
+    /// 이 작업이 취소돼서 끝났는가 (기다리지 않음).
+    pub(crate) fn was_cancelled(&self) -> bool {
+        self.ctl.is_cancelled() && matches!(&self.lock().result, Some(Err(e)) if e.kind == kind::CANCELLED)
+    }
+
+    /// 아직 아무도 받아 보지 않은 에러를 받는다 (기다리지 않음).
+    pub(crate) fn claim_error(&self) -> Option<RuntimeError> {
+        match &self.lock().result {
+            Some(Err(e)) if !self.observed.swap(true, Ordering::SeqCst) => Some(e.clone()),
+            _ => None,
+        }
+    }
+
     /// 스코프 종료 시 조인: 끝날 때까지 기다리고, 아직 아무도 받아 보지 않은 에러만 돌려준다.
     /// 기다리는 쪽이 취소되면 이 작업도 취소하고 (끝까지) 기다린다 — 작업은 스코프를 벗어나지 못한다.
     pub(crate) fn join_unobserved(self: &Arc<Self>) -> Result<(), RuntimeError> {
-        let r = match self.wait_result() {
+        let r = match self.wait_result(false) {
             Ok(r) => r,
             Err(_) => {
                 self.ctl.cancel();
@@ -225,45 +262,60 @@ impl VmFuture {
         }
     }
 
-    /// 바깥 Err = 기다리던 작업이 취소됨, 안쪽 = 작업의 결과.
-    fn wait_result(self: &Arc<Self>) -> Result<TaskResult, RuntimeError> {
+    /// 바깥 Err = 더 기다릴 수 없음 (기다리던 작업이 취소됐거나, heed일 때 결과를 받지 않은 자식이 실패함),
+    /// 안쪽 = 작업의 결과.
+    fn wait_result(self: &Arc<Self>, heed: bool) -> Result<TaskResult, RuntimeError> {
         if let Some(r) = &self.lock().result {
             return Ok(r.clone());
         }
         if let Some(src) = &self.source {
-            let r = src.wait_pristine()?;
+            let r = src.wait_pristine(heed)?;
             let mut g = self.lock();
             return Ok(g.result.get_or_insert(r).clone());
         }
-        self.wait_ready()?;
+        self.wait_ready(heed)?;
         Ok(self.wait_uninterruptible())
     }
 
-    fn wait_ready(self: &Arc<Self>) -> Result<(), RuntimeError> {
+    fn wait_ready(self: &Arc<Self>, heed: bool) -> Result<(), RuntimeError> {
         if self.lock().result.is_some() {
             return Ok(());
         }
-        task::check_cancel()?;
-        if !crate::stack::is_low() {
+        // 직접 실행하는 동안에는 다른 자식의 실패에 깨어날 수 없으므로, 그런 자식이 있으면 풀에 맡긴다.
+        // 도는 자식이 있는지를 실패 확인보다 먼저 본다 — 그 사이에 끝난 자식의 실패는 아래 확인이 본다.
+        let inline = !(heed && task::has_live_children());
+        if heed {
+            task::check_tasks()?;
+        } else {
+            task::check_cancel()?;
+        }
+        if inline && !crate::stack::is_low() {
             if let Some(job) = self.take_job() {
                 // 실행하는 동안 이 작업이 취소되면 맡은 일도 취소한다
                 let _w = task::forward_cancel(&self.ctl);
-                self.run(job);
+                let _asleep =
+                    task::current().map(|c| deadlock::sleep(c, On::Inline, self.clone(), false, self.is_ready()));
+                job();
                 return Ok(());
             }
         }
-        let _w = task::waiting_on(self.clone());
+        let w = task::waiting_on_tasks(On::Task, self.clone(), heed, self.is_ready());
         let mut g = self.lock();
         while g.result.is_none() {
-            task::check_cancel()?;
+            w.check()?;
             g = self.ready.wait(g).unwrap_or_else(|p| p.into_inner());
         }
         Ok(())
     }
 
+    fn is_ready(self: &Arc<Self>) -> impl Fn() -> bool + Send + Sync + 'static {
+        let me = self.clone();
+        move || me.lock().result.is_some()
+    }
+
     /// 다른 작업이 가져갈 격리된 결과 (원본 Future에서만 불린다).
-    fn wait_pristine(self: &Arc<Self>) -> Result<TaskResult, RuntimeError> {
-        self.wait_ready()?;
+    fn wait_pristine(self: &Arc<Self>, heed: bool) -> Result<TaskResult, RuntimeError> {
+        self.wait_ready(heed)?;
         let g = self.lock();
         match (&g.pristine, &g.result) {
             (Some(p), _) => Ok(isolate_result(p)),

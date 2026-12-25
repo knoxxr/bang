@@ -577,6 +577,17 @@ impl Vm {
                     set!(base + n, tail);
                 }
 
+                Op::UnpackSome { src, base, n, min, rest } => {
+                    tri!(settle(rm!(src)));
+                    let items = tri!(unpack_some(r!(src), min as usize, n as usize, rest));
+                    for i in 0..n as usize {
+                        set!(base as usize + i, items.get(i).cloned().unwrap_or(VmValue::Undef));
+                    }
+                    if rest {
+                        set!(base + n, VmValue::list(items.get(n as usize..).unwrap_or_default().to_vec()));
+                    }
+                }
+
                 // ── 반복 ──
                 Op::ForPrep { base } => {
                     tri!(for_prepare(rm!(base)));
@@ -676,11 +687,11 @@ impl Vm {
                 }
 
                 // ── 동시성·예외 ──
-                Op::Spawn { dst, base, argc } => {
+                Op::Spawn { dst, base, argc, used } => {
                     save!();
                     let args = (0..argc).map(|i| take!(base + 1 + i)).collect();
                     let span = self.current_span();
-                    let f = self.spawn(take!(base), args, span)?;
+                    let f = self.spawn(take!(base), args, used, span)?;
                     set!(dst, f);
                 }
                 Op::ParEnter => {
@@ -708,9 +719,9 @@ impl Vm {
                 }
                 Op::Throw { a } => {
                     let v = tri!(auto_resolve(take!(a), Span::new(0, 0)));
+                    let (e, at) = self.rethrow(v);
+                    pc = at.unwrap_or(pc);
                     save!();
-                    let mut e = RuntimeError::no_span("");
-                    e.thrown = Some(Box::new(v));
                     return Err(e);
                 }
                 Op::Rethrow => {
@@ -1164,6 +1175,15 @@ fn map_rest(v: &VmValue, keys: &[VmValue]) -> Result<VmValue, RuntimeError> {
         out.insert_key(k.clone(), x.clone());
     }
     Ok(VmValue::map(out))
+}
+
+fn unpack_some(v: &VmValue, min: usize, n: usize, rest: bool) -> Result<&[VmValue], RuntimeError> {
+    match v {
+        VmValue::List(l) if l.len() >= min && (rest || l.len() <= n) => Ok(l),
+        VmValue::List(l) if rest => Err(err(kind::VALUE, format!("분해: 원소 {min}개 이상 필요, {}개 있음", l.len()))),
+        VmValue::List(l) => Err(err(kind::VALUE, format!("분해: 원소 {min}~{n}개 필요, {}개 있음", l.len()))),
+        other => Err(err(kind::TYPE, format!("분해: List 필요, {} 발견", other.type_name()))),
+    }
 }
 
 fn unpack_rest(v: &VmValue, n: usize) -> Result<(&[VmValue], VmValue), RuntimeError> {

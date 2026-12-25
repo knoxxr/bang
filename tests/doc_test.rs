@@ -11,7 +11,11 @@ fn doc(args: &[&str]) -> (bool, String, String) {
 #[test]
 fn builtin_std_and_search() {
     let (ok, out, _) = doc(&["split"]);
-    assert!(ok && out.starts_with("split(text: str, separator?: str) -> list[str]\n"), "{out}");
+    assert!(
+        ok && out
+            .starts_with("split(text: str | bytes, separator?: str | bytes, times?: int) -> list[str] | list[bytes]\n"),
+        "{out}"
+    );
     assert!(out.contains("분야: 문자열"), "{out}");
     let (_, out, _) = doc(&["std/http"]);
     assert!(out.contains("fn router(routes: map)\n    라우트 맵"), "{out}");
@@ -34,7 +38,7 @@ fn own_module_and_mistakes() {
     let file = dir.join("shop.bang");
     std::fs::write(
         &file,
-        "// 가게.\n\n// 물건\ntype Item = {name: str, price: int}\n\n// 값을 더한다\nfn total(\n    // 산 것들\n    items: list[Item],\n    tax = 0.1,\n) -> float {\n    return 1.0\n}\n\nfn _hidden() {}\nlet rate = 3\n",
+        "// 가게.\n\n// 물건\ntype Item = {name: str, price: int}\n\n// 값을 더한다\nfn total(\n    // 산 것들\n    items: list[Item],\n    tax = 0.1,\n) -> float {\n    return 1.0\n}\n\nfn _hidden() {}\nlet rate = 3\n\n// 문을 닫는 시각\nlet close_at = 21\n",
     )
     .unwrap();
     let path = file.to_str().unwrap();
@@ -43,6 +47,7 @@ fn own_module_and_mistakes() {
     assert!(out.contains("type Item = {name: str, price: int}\n    물건"), "{out}");
     assert!(out.contains("fn total(items: list[Item], tax?) -> float\n    값을 더한다\n    - items: 산 것들"), "{out}");
     assert!(out.contains("rate: int") && !out.contains("_hidden"), "{out}");
+    assert!(out.contains("let close_at: int\n    문을 닫는 시각"), "{out}");
     let (ok, _, err) = doc(&[path, "totl"]);
     assert!(!ok && err.contains("'total'을(를) 쓰려던 것 아닌가요?"), "{err}");
     let (ok, _, err) = doc(&["spilt"]);

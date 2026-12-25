@@ -51,7 +51,7 @@ print만 표시용으로 깊게 해소한다.
 구문 규칙
 
 
-문장 종결은 줄바꿈(세미콜론 없음). 렉서는 Newline 토큰을 내보내되,
+문장 종결은 줄바꿈(한 줄에 여럿이면 `;` — 같은 Newline 토큰, Phase 75). 렉서는 Newline 토큰을 내보내되,
 여는 괄호 ( [ { 안과 이항 연산자/콤마 직후의 줄바꿈은 억제한다.
 spawn은 단항 수준 전위 연산자(spawn fib(n) = spawn(fib(n))). 산술식 전체를
 spawn하려면 spawn (a + b)처럼 괄호.
@@ -98,6 +98,9 @@ src/
   std/*.bang    실행 파일에 들어가는 표준 모듈 (Phase 71~72): std/http·std/cli·std/log·std/tool·std/claude·std/mcp. 등록은 module.rs EMBEDDED. bang fmt로 정리해 둘 것
   pkg/          의존성 (Phase 73) — mod.rs(bang.toml·bang.lock 읽기·쓰기), install.rs(git으로 받기: add·install·update·remove)
   bundle        단독 실행 파일 (Phase 73, src/bundle.rs) — bang build가 실행 파일 끝에 소스·asset·권한을 붙이고, 시작할 때 자기 끝을 확인한다
+  deadlock      교착 감지 (Phase 75, src/deadlock.rs) — 다른 작업을 기다리는 스레드의 명부. 새로 "다른 작업을 기다리는 곳"을 만들면
+                task::waiting_on_tasks를 거칠 것(명부에 오르고, 받지 않은 자식의 실패가 끼어든다). 바깥(소켓·파일·시계)을 기다리는 곳은
+                waiting_on — 활동 중으로 센다. 잠금 순서: 명부 → 기다리는 대상 → 자식 목록 → 자식 Future
   conn          끊을 수 있는 소켓 I/O (Phase 69) — 논블로킹 소켓 + 취소로 깨울 수 있는 대기. 새 네트워크 코드는 이것을 쓴다
   limits        실행 한도 (Phase 69) — --max-time/--max-memory, 할당량을 세는 전역 할당기
   reactor/      논블로킹 I/O 리액터 (Phase 34, polling 기반; serve_event가 사용)
@@ -107,8 +110,8 @@ src/
 docs/SPEC.md    언어 명세 (동시성·serve_event 한계 포함). 의미 변경 시 함께 갱신.
 docs/PHILOSOPHY.md 헌법(9조 + 영구 거부 목록 + 거절의 기록). 기능 제안은 이것과 대조.
 docs/VISION.md  활성화 계획(철학+GTM 종합). P0~P2 실행 로드맵.
-docs/TUTORIAL.md 진행형 입문 튜토리얼 (먼저 읽는 문서).
-docs/GUIDE.md   사용자 가이드 (초기 버전 기준 — 최신은 TUTORIAL/SPEC).
+docs/TUTORIAL.md 진행형 입문 튜토리얼 (먼저 읽는 문서). 예제와 출력을 verify_wiki.py가 실행해 확인한다 (docs/WHY.md도).
+docs/GUIDE.md   실전 안내서 — examples/links(여러 파일 예제 프로젝트)를 만드는 과정 (Phase 75). 예제를 바꾸면 함께 갱신.
 wiki/           GitHub Wiki 사용자 매뉴얼 원본(한국어 16페이지). 사용자에게 보이는 동작이 바뀌면 함께 갱신하고
                 python3 wiki/tools/verify_wiki.py 로 검증(bang 블록 실행·출력 비교 + 내부 링크 검사).
                 게시: sh wiki/tools/publish.sh (위키 push 권한 필요).
@@ -927,3 +930,20 @@ Value는 Clone + Send를 만족해야 한다(스레드 이동 가능). 데이터
              확인: 언어 서버는 프로토콜 테스트(tests/lsp_test.rs)와 깨진 소스 무작위 호출(4만 문서, 내부 오류 없음, 최대 6ms),
                vscode-jsonrpc 클라이언트로 붙여 봄. 실제 VS Code 화면에서는 시험하지 못했다.
              회귀: tests/check_test.rs·doc_test.rs·builtin_docs_test.rs·lsp_test.rs. 문서: SPEC 9.3·13.3·13.4.
+✅ Phase 75 — 실전 점검: 실제 프로그램을 써 보며 고친 것 — v0.60.0  [동작 바뀜]
+             examples/links(링크 모음: 명령줄 + 웹 + SQLite + 동시 확인 + 로그인 + 테스트, 여러 파일)를 만들고, 막히거나 어색한 곳을
+               언어·표준 라이브러리·도구에서 고쳤다. docs/GUIDE.md는 그 과정을 설명하는 실전 안내서로, TUTORIAL.md는 지금 문법으로 새로 썼다.
+             언어: 식 자리의 throw·return·break·continue(ExprKind::Leave — `find(id) ?? throw …`), for·매개변수에서 분해, 분해의 기본값,
+               글 묶음(여는 """ 뒤에서 줄을 바꾸면 들여쓰기를 뺀다), `x => {name}`은 맵, `;`는 줄바꿈과 같다(줄 끝 것은 fmt가 지움),
+               다시 던진 에러는 처음 난 자리와 호출 경로를 지킨다.
+             동시성: 결과를 받지 않은 작업(문장으로 쓴 spawn)이 실패하면 부모가 다른 작업을 기다리는 곳에서 바로 던져진다(이전: 채널을 닫지
+               못하고 죽은 생산자를 영원히 기다림). 모든 작업이 서로를 기다리면 새 에러 종류 deadlock (src/deadlock.rs).
+             빌트인 171·172 password_hash·password_verify(PBKDF2). 넓힌 것: split(바이트·횟수) find(바이트). db_exec의 changes는 그 문장이
+               바꾼 행만(트리거 제외). std/http의 query·form(타입에 맞게 — 모르는 이름은 버림)·sign·unsign, std/cli의 fail.
+             진단: 한 줄에 첫 문법 오류 하나, 닫지 않은 괄호는 연 곳에, 토큰은 소스에 적힌 철자로, 긴 줄은 앞뒤만, 한글 폭에 맞는 ^.
+               경고: 결과가 버려지는 식, 동시에 돌지 않는 `x => spawn f(x)`. 안 쓴 변수 경고는 그 이름을 가리킨다.
+             (고친 결함) 아주 긴 식이 스택을 넘치게 함(높이 3000 한도), 콜백에서 난 에러가 모듈의 try/finally를 거치면 모듈의 줄로 잘못
+               보고됨, 서버를 못 띄우면 http.with_server가 멈춤, bang doc이 let의 설명을 빠뜨림.
+             문서 검증: verify_wiki.py가 TUTORIAL·WHY도 실행하고 페이지를 나란히 돈다. 매뉴얼의 판 번호를 테스트가 확인한다.
+             성능: 대기 명부·자식 목록 때문에 spawn·채널 왕복이 2~4% 느려짐(실측), 계산은 그대로.
+             확인하지 못한 것: VS Code 화면, macOS 서명, Windows의 bang build, 실제 Claude API.

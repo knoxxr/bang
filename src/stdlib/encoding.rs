@@ -1,7 +1,7 @@
 //! 빌트인: 해시·부호화·암호용 난수 (Phase 70)
 
 use super::prelude::*;
-use crate::digest::{os_random, Algo};
+use crate::digest::{os_random, pbkdf2, Algo};
 
 fn bytes(v: Vec<u8>) -> VmValue {
     VmValue::Bytes(Arc::new(v))
@@ -262,4 +262,47 @@ pub(crate) fn b_uuid(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmV
     b[8] = b[8] & 0x3f | 0x80;
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
     Ok(VmValue::str(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])))
+}
+
+/// 저장하는 모양: `pbkdf2_sha256$반복$소금$해시` (Django와 같은 형식이라 옮겨 올 수 있다)
+const SCHEME: &str = "pbkdf2_sha256";
+const MAX_ROUNDS: i64 = 100_000_000;
+
+fn derive(password: &VmValue, name: &str, salt: &str, rounds: u32, span: Span) -> Result<String, RuntimeError> {
+    let password = data_arg(name, password, span)?;
+    Ok(base64(&pbkdf2(password, salt.as_bytes(), rounds, crate::task::check_cancel)?, false))
+}
+
+/// 171: password_hash(암호[, 반복]) → Str. 소금과 반복 수가 함께 들어 있어 그대로 저장한다.
+pub(crate) fn b_password_hash(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    let rounds = match args.get(1) {
+        None | Some(VmValue::Nil) => 600_000,
+        Some(v) => match int_of("password_hash", v, span)? {
+            n @ 1000..=MAX_ROUNDS => n as u32,
+            n => {
+                let msg = format!("password_hash(): 반복은 1000~{MAX_ROUNDS}이어야 함, {n} 발견");
+                return Err(RuntimeError::new(msg, span).with_kind(kind::ARGUMENT));
+            }
+        },
+    };
+    let salt = base64(&secure("password_hash", 16, span)?, true);
+    let hash = derive(&args[0], "password_hash", &salt, rounds, span)?;
+    Ok(VmValue::str(format!("{SCHEME}${rounds}${salt}${hash}")))
+}
+
+/// 172: password_verify(암호, 저장한 글) → Bool. 비교에 걸리는 시간은 어디가 다른지와 무관하다.
+pub(crate) fn b_password_verify(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    let stored = str_arg("password_verify", &args[1], span)?;
+    let mut parts = stored.split('$');
+    let (Some(SCHEME), Some(rounds), Some(salt), Some(want), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(value_err("password_verify(): password_hash로 만든 글이 아님".into(), span));
+    };
+    let Some(rounds) = rounds.parse().ok().filter(|n| (1..=MAX_ROUNDS as u32).contains(n)) else {
+        return Err(value_err("password_verify(): 반복 수를 읽을 수 없음".into(), span));
+    };
+    let got = derive(&args[0], "password_verify", salt, rounds, span)?;
+    let same = got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0;
+    Ok(VmValue::Bool(same))
 }

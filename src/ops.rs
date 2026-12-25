@@ -503,19 +503,18 @@ pub(crate) fn error_to_value(e: &RuntimeError) -> VmValue {
     VmValue::map(m)
 }
 
-/// `throw e`로 다시 던진 에러 맵이 끝내 잡히지 않으면, 원래 에러(종류·메시지·위치)로 복원한다.
-pub(crate) fn rethrown_error(v: &VmValue) -> Option<RuntimeError> {
+/// 던진 값이 내장 에러의 맵이면 그 (종류, 메시지) — 잡히지 않았을 때 원래 에러처럼 보여 준다.
+pub(crate) fn thrown_error(v: &VmValue) -> Option<(&'static str, String)> {
     let VmValue::Map(m) = v else { return None };
-    let (Some(VmValue::Str(k)), Some(VmValue::Str(msg)), Some(VmValue::Int(line)), Some(VmValue::Int(col))) =
-        (m.get("kind"), m.get("message"), m.get("line"), m.get("col"))
-    else {
-        return None;
-    };
-    if m.len() != 4 {
-        return None;
+    match (m.get("kind"), m.get("message"), m.get("line"), m.get("col")) {
+        (Some(VmValue::Str(k)), Some(VmValue::Str(msg)), Some(VmValue::Int(_)), Some(VmValue::Int(_)))
+            if m.len() == 4 =>
+        {
+            let k = kind::ALL.iter().copied().find(|x| *x == k.as_str())?;
+            Some((k, msg.as_str().to_string()))
+        }
+        _ => None,
     }
-    let k = kind::ALL.iter().copied().find(|x| *x == k.as_str())?;
-    Some(RuntimeError::new(msg.as_str(), Span::new(*line as usize, *col as usize)).with_kind(k))
 }
 
 // ============================================================================

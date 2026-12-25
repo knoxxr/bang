@@ -262,8 +262,10 @@ fn hover_shows_signature_type_and_comment() {
     assert!(h.contains("fn find_user(id: int, strict?) -> User"), "{h}");
     assert!(h.contains("사용자를 찾는다\n- id: 번호"), "{h}");
     assert!(hover("let u = lib.find_user(1)\nprint(^u)\n").contains("let u: User"));
+    assert!(hover("// 한도\nlet max = 3\nprint(^max)\n").contains("한도"));
     assert!(hover("let u = lib.find_user(1)\nprint(u.a^ge)\n").contains("age: int"));
-    assert!(hover("print(spl^it(\"a b\"))\n").contains("fn split(text: str, separator?: str) -> list[str]"));
+    assert!(hover("print(spl^it(\"a b\"))\n")
+        .contains("fn split(text: str | bytes, separator?: str | bytes, times?: int) -> list[str] | list[bytes]"));
     assert!(hover("print(\"a b\".sp^lit())\n").contains("구분자로 나눈다"));
     assert!(hover("type P = {x: int}\nlet p: ^P = {x: 1}\n").contains("type P = {x: int}"));
     // 콜백의 매개변수도 안다
@@ -322,8 +324,8 @@ fn signature_help_points_at_the_argument() {
     assert_eq!(sig("lib.find_user(1, ^\n"), (find.into(), "strict?".into()));
     assert_eq!(sig("lib.find_user(strict = ^\n"), (find.into(), "strict?".into()));
     assert_eq!(sig("print(lib.find_user([1, 2][0], ^))\n"), (find.into(), "strict?".into()));
-    assert_eq!(sig("split(\"a\", ^\n").1, "separator?: str");
-    assert_eq!(sig("\"a\".split(^)\n").1, "separator?: str");
+    assert_eq!(sig("split(\"a\", ^\n").1, "separator?: str | bytes");
+    assert_eq!(sig("\"a\".split(^)\n").1, "separator?: str | bytes");
     assert_eq!(sig("fn f(^) {}\n").0, "nil");
 }
 

@@ -8,6 +8,7 @@ use crate::diagnostics::{runtime_text, with_context};
 use crate::lexer::token::TokenKind;
 use crate::lexer::Lexer;
 use crate::parser::Parser;
+use crate::types::Type;
 use crate::value::{Globals, VmValue};
 use crate::vm::{Output, Vm};
 
@@ -56,13 +57,14 @@ fn show(v: &VmValue) -> String {
 /// 세션 하나: 이름 → 전역 슬롯과 그 값들.
 pub struct Session {
     names: HashMap<String, u16>,
+    types: HashMap<String, Type>,
     globals: std::sync::Arc<Globals>,
     output: Output,
 }
 
 impl Session {
     pub fn new(output: Output) -> Self {
-        Self { names: HashMap::new(), globals: Globals::with_capacity(MAX_NAMES), output }
+        Self { names: HashMap::new(), types: HashMap::new(), globals: Globals::with_capacity(MAX_NAMES), output }
     }
 
     /// 입력 하나를 실행한다. Ok(Some(글자)) = 화면에 보일 식의 값, Err = 보일 오류들.
@@ -75,12 +77,13 @@ impl Session {
             .map_err(|es| es.iter().map(|e| with_context(&e.to_string(), e.span, src)).collect::<Vec<_>>())?;
         let has_value = keep_last_value(&mut prog);
         // 증분 컴파일: 앞선 입력의 전역 배치를 이어 간다
-        let out = crate::compiler::compile_repl(&prog, &self.names)
+        let out = crate::compiler::compile_repl(&prog, &self.names, &self.types)
             .map_err(|es| es.iter().map(|e| with_context(&e.to_string(), e.span, src)).collect::<Vec<_>>())?;
         if out.global_count as usize > MAX_NAMES {
             return Err(vec![format!("한 세션에서 선언할 수 있는 이름은 {MAX_NAMES}개까지입니다")]);
         }
         self.names = out.global_names;
+        self.types = out.global_types;
         // 입력마다 새 VM(공유 전역) — 이전 에러의 잔여 상태가 남지 않는다
         Vm::with_globals(self.globals.clone(), self.output.clone())
             .run(out.main_fn)
@@ -136,6 +139,19 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn types_last_until_the_name_is_declared_again() {
+        let mut s = Session::new(Output::Capture(Default::default()));
+        s.eval("type U = {a: int}").unwrap();
+        s.eval("let u: U = {a: 1}\nlet n: int = 1").unwrap();
+        assert!(s.eval("u.a = \"x\"").unwrap_err()[0].contains("int 기대"));
+        assert!(s.eval("n = nil").unwrap_err()[0].contains("int 기대"));
+        assert!(s.eval("fn f() { n = \"x\" }\nf()").unwrap_err()[0].contains("int 기대"));
+        assert_eq!(s.eval("[u, n]").unwrap().unwrap(), "[{a: 1}, 1]");
+        s.eval("let n = \"글\"").unwrap();
+        assert_eq!(s.eval("n = nil\nn ?? 0").unwrap().unwrap(), "0");
+    }
 
     #[test]
     fn session_keeps_state_and_echoes_values() {

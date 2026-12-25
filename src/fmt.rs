@@ -1,13 +1,15 @@
 //! `bang fmt` — 줄 단위 들여쓰기 정규화 포매터 (Phase 49)
 //!
 //! 의도적으로 보수적이다: 줄을 합치거나 나누지 않고, 줄 안의 공백도 건드리지 않는다.
-//! 하는 일은 네 가지뿐이다.
+//! 하는 일은 다섯 가지뿐이다.
 //!   1. 들여쓰기를 괄호 깊이 × 4칸으로 맞춘다 (줄 맨 앞의 닫는 괄호만큼 한 단계 내어 씀).
 //!   2. 줄 끝 공백을 지운다.
 //!   3. 연속 빈 줄을 하나로 줄이고, 파일 앞뒤 빈 줄을 지운다.
 //!   4. 줄바꿈을 LF로 통일하고 파일 끝에 줄바꿈 하나를 둔다.
+//!   5. 줄 끝의 `;`를 지운다 (줄 가운데에서 문장을 나누는 것은 둔다).
 //!
-//! 여러 줄 문자열(`"""..."""`)과 블록 주석(`/* ... */`)의 안쪽 줄은 한 글자도 바꾸지 않는다.
+//! 블록 주석(`/* ... */`)과 여러 줄 문자열(`"""..."""`)의 안쪽 줄은 한 글자도 바꾸지 않는다. 다만 여는 `"""` 뒤에서
+//! 줄을 바꾼 글 묶음은 공통 들여쓰기가 값에 들어가지 않으므로 코드와 함께 옮긴다 (Phase 75).
 //! 포맷 전후의 토큰열이 다르면(포매터 버그) 결과를 쓰지 않도록 [`format_source`]가 검증한다.
 
 use crate::lexer::token::TokenKind;
@@ -35,6 +37,12 @@ struct LineScan {
     end: Mode,
     /// 마지막 코드 토큰이 이항 연산자/대입(다음 줄로 식이 이어짐)인가
     continues: bool,
+    /// 줄 끝의 `"""`로 글 묶음이 시작되는가
+    opens_block: bool,
+    /// 줄이 시작할 때 열려 있던 `"""` 문자열이 이 줄에서 닫히는가
+    closes_triple: bool,
+    /// 줄 끝의 `;`들의 자리 (바이트, 뒤에 주석이 있어도 줄 끝으로 친다)
+    semis: Option<(usize, usize)>,
 }
 
 /// 줄을 잇는 마지막 토큰인가: 이항 연산자·대입·`and`/`or` (콤마는 제외 — 괄호 안 나열)
@@ -58,6 +66,8 @@ fn scan_line(line: &str, start: Mode) -> LineScan {
     // 마지막 코드 토큰(연산자 문자 또는 단어). 문자열·괄호는 연속 아님으로 기록.
     let mut last = String::new();
     let mut in_word = false;
+    let (mut opens_block, mut closes_triple) = (false, false);
+    let mut semis: Option<(usize, usize)> = None;
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -70,6 +80,7 @@ fn scan_line(line: &str, start: Mode) -> LineScan {
                 }
                 if c == '"' && next == '"' && chars.get(i + 2) == Some(&'"') {
                     mode = Mode::Code;
+                    closes_triple = start == Mode::Triple;
                     i += 3;
                     continue;
                 }
@@ -89,6 +100,9 @@ fn scan_line(line: &str, start: Mode) -> LineScan {
                     i += 1;
                     continue;
                 }
+                if c != '/' || !matches!(next, '/' | '*') {
+                    semis = (c == ';').then(|| (semis.map_or(i, |s| s.0), i + 1));
+                }
                 let is_closer = matches!(c, '}' | ')' | ']');
                 if at_line_start && is_closer {
                     leading_closers += 1;
@@ -106,6 +120,7 @@ fn scan_line(line: &str, start: Mode) -> LineScan {
                         if next == '"' && chars.get(i + 2) == Some(&'"') {
                             mode = Mode::Triple;
                             i += 3;
+                            opens_block = chars[i..].iter().all(|c| matches!(c, ' ' | '\t'));
                             continue;
                         }
                         // 한 줄 문자열: 닫는 따옴표까지 건너뜀
@@ -179,7 +194,37 @@ fn scan_line(line: &str, start: Mode) -> LineScan {
         }
     }
     let continues = mode == Mode::Code && is_continuation(&last);
-    LineScan { leading_closers, events, end: mode, continues }
+    let byte = |n: usize| chars[..n].iter().map(|c| c.len_utf8()).sum::<usize>();
+    let semis = semis.filter(|_| mode == Mode::Code).map(|(a, b)| (byte(a), byte(b)));
+    LineScan { leading_closers, events, end: mode, continues, opens_block, closes_triple, semis }
+}
+
+/// 글 묶음의 줄들을 `level` 단계의 코드에 맞춘다: 공통 들여쓰기를 한 단계 안쪽으로, 닫는 `"""`는 연 줄과 나란히.
+/// `lines`는 여는 `"""` 다음 줄부터다. 묶음이 끝나지 않으면 그대로 둔다.
+fn align_block(lines: &[&str], level: usize) -> Vec<String> {
+    let Some(last) = lines.iter().position(|l| scan_line(l, Mode::Triple).closes_triple) else { return Vec::new() };
+    let indent = |l: &str| l.len() - l.trim_start_matches([' ', '\t']).len();
+    let mut common: Option<&str> = None;
+    for l in &lines[..=last] {
+        let (own, text) = l.split_at(indent(l));
+        if text.is_empty() || text.starts_with("\"\"\"") {
+            continue;
+        }
+        common = Some(common.map_or(own, |c| {
+            let same = c.bytes().zip(own.bytes()).take_while(|(a, b)| a == b).count();
+            &own[..same]
+        }));
+    }
+    let common = common.map_or(0, str::len);
+    let align = |l: &&str| match &l[indent(l)..] {
+        text if text.starts_with("\"\"\"") => {
+            let text = if scan_line(l, Mode::Triple).end == Mode::Code { text.trim_end() } else { text };
+            format!("{}{text}", INDENT.repeat(level))
+        }
+        "" if indent(l) <= common => String::new(),
+        _ => format!("{}{}", INDENT.repeat(level + 1), &l[common..]),
+    };
+    lines[..=last].iter().map(align).collect()
 }
 
 /// 들여쓰기만 정규화한 결과 (토큰 검증 없음).
@@ -199,19 +244,29 @@ pub fn reindent(source: &str) -> String {
     let mut stmt_level = 0usize;
 
     let content_level = |openers: &Vec<usize>| openers.last().map(|l| l + 1).unwrap_or(0);
+    let lines: Vec<&str> = src.split('\n').collect();
+    // 지금 지나는 글 묶음의 새 줄들 (뒤집어 담아 하나씩 꺼낸다)
+    let mut block: Vec<String> = Vec::new();
 
-    for raw in src.split('\n') {
+    for (i, raw) in lines.iter().copied().enumerate() {
         let start_mode = mode;
-        let LineScan { leading_closers: closers, events, end: end_mode, continues } = scan_line(raw, start_mode);
+        let LineScan { leading_closers: closers, events, end: end_mode, continues, opens_block, semis, .. } =
+            scan_line(raw, start_mode);
         mode = end_mode;
 
-        let level;
+        let mut level;
         if start_mode != Mode::Code {
             // 여러 줄 문자열/블록 주석의 안쪽 줄: 그대로 (문자열 내용 보존)
-            out.push(raw.to_string());
+            out.push(block.pop().unwrap_or_else(|| raw.to_string()));
             blank_run = 0;
             level = content_level(&openers);
+            if start_mode == Mode::Triple {
+                cont = continues;
+            }
         } else {
+            // 줄바꿈이 문장을 끝내므로 줄 끝의 `;`는 지운다
+            let without = semis.map(|(a, b)| format!("{}{}", raw[..a].trim_end(), &raw[b..]));
+            let raw = without.as_deref().unwrap_or(raw);
             let trimmed = raw.trim();
             if trimmed.is_empty() {
                 blank_run += 1;
@@ -234,15 +289,20 @@ pub fn reindent(source: &str) -> String {
             }
             cont = continues;
             // 줄 끝 공백 제거 — 단, 이 줄에서 여러 줄 문자열이 시작되면 꼬리 공백도 내용이므로 보존
-            let body = if end_mode == Mode::Triple { raw.trim_start() } else { trimmed };
+            let body = if end_mode == Mode::Triple && !opens_block { raw.trim_start() } else { trimmed };
             out.push(format!("{}{}", INDENT.repeat(level), body));
         }
         for open in events {
             if open {
                 openers.push(level);
-            } else {
-                openers.pop();
+            } else if let Some(l) = openers.pop() {
+                // 앞줄에서 연 괄호를 닫았으면 그 줄로 돌아온 것이다: `f(a,\n    b) {`의 본문은 한 단계만
+                level = level.min(l);
             }
+        }
+        if opens_block {
+            block = align_block(&lines[i + 1..], level);
+            block.reverse();
         }
     }
 
@@ -306,10 +366,25 @@ mod tests {
 
     #[test]
     fn multiline_constructs_preserved() {
-        let src = "fn f() {\nlet s = \"\"\"\n   keep {\n  me   \n\"\"\"\n/*\n   comment {\n*/\nreturn s\n}\n";
+        let src = "fn f() {\nlet s = \"\"\"첫 줄\n   keep {\n  me   \n\"\"\"\n/*\n   comment {\n*/\nreturn s\n}\n";
         let want =
-            "fn f() {\n    let s = \"\"\"\n   keep {\n  me   \n\"\"\"\n    /*\n   comment {\n*/\n    return s\n}\n";
+            "fn f() {\n    let s = \"\"\"첫 줄\n   keep {\n  me   \n\"\"\"\n    /*\n   comment {\n*/\n    return s\n}\n";
         assert_eq!(format_source(src).unwrap(), want);
+    }
+
+    #[test]
+    fn text_blocks_move_with_the_code() {
+        let src = "fn f() {\nfor r in g(\"\"\"\n  a {\n      b\n\n  c \\\n  d\n\"\"\", [1]) {\nh(r, f\"\"\"\n\t\t{r}\n        \"\"\")\n}\n}\n";
+        let want = "fn f() {\n    for r in g(\"\"\"\n        a {\n            b\n\n        c \\\n        d\n    \"\"\", [1]) {\n        h(r, f\"\"\"\n            {r}\n        \"\"\")\n    }\n}\n";
+        assert_eq!(reindent(src), want);
+        assert_eq!(format_source(src).unwrap(), want); // 값은 그대로다
+        assert_eq!(reindent(want), want);
+    }
+
+    #[test]
+    fn blocks_after_wrapped_calls_indent_once() {
+        let src = "if f(a,\nb) {\nc\n}\n";
+        assert_eq!(reindent(src), "if f(a,\n    b) {\n    c\n}\n");
     }
 
     #[test]
@@ -348,6 +423,14 @@ mod tests {
         let src = "fn f() {\nprint(f\"{m[\"k\"]} {{ ( \")\nreturn 1\n}\n";
         let want = "fn f() {\n    print(f\"{m[\"k\"]} {{ ( \")\n    return 1\n}\n";
         assert_eq!(format_source(src).unwrap(), want);
+    }
+
+    #[test]
+    fn semicolons_at_line_ends_are_dropped() {
+        let src = "let a = 1; let b = 2;;\nf(a) ;  // 끝;\nprint(\"가;\"); /* ; */\ntype T = {x: int; y: int;}\n;\nlet s = \"\"\"\n    a;\n    \"\"\"\n";
+        let want = "let a = 1; let b = 2\nf(a)  // 끝;\nprint(\"가;\") /* ; */\ntype T = {x: int; y: int;}\n\nlet s = \"\"\"\n    a;\n\"\"\"\n";
+        assert_eq!(format_source(src).unwrap(), want);
+        assert_eq!(format_source(want).unwrap(), want);
     }
 
     #[test]

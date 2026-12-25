@@ -75,9 +75,14 @@ print  len  str  type  assert
 channel  send  recv  close  wait  parallel_map
 ```
 
-### 2.5 문장 종결 규칙 (세미콜론 없음)
+### 2.5 문장 종결 규칙
 
-문장은 줄바꿈(newline)으로 종결된다. 세미콜론은 사용하지 않는다.
+문장은 줄바꿈(newline)으로 종결된다. 한 줄에 문장을 여럿 쓰려면 `;`로 나눈다 — `;`는 줄바꿈과 같은 뜻이다 (Phase 75).
+줄 끝의 `;`는 써도 되지만 필요 없고, `bang fmt`가 지운다. 식의 가운데(`1 + ; 2`)와 `(`·`[` 안에서는 오류다.
+
+```bang
+try { sleep(1); return f() } catch e { log(e); throw e }
+```
 
 줄바꿈이 문장 종결자로 작동하는 조건 (Go-style 자동 삽입):
 
@@ -273,35 +278,32 @@ statement      = let_stmt
                | if_stmt
                | while_stmt
                | for_stmt
-               | return_stmt
-               | break_stmt
-               | continue_stmt
-               | try_stmt | throw_stmt
+               | leave NL
+               | try_stmt
                | type_decl                     (* 최상위에서만 *)
                | expr_stmt ;
 
 let_stmt       = "let" IDENT [ ":" type ] "=" expression NL
-               | "let" "[" names "]" "=" expression NL                    (* 리스트 분해 *)
-               | "let" "{" field { "," field } [ "," "..." IDENT ] "}" "=" expression NL ;   (* 맵 분해 *)
-names          = IDENT { "," IDENT } [ "," "..." IDENT ] ;
-field          = ( IDENT | STRING_LIT | INT_LIT ) [ ":" IDENT ] ;
+               | "let" unpack "=" expression NL ;
+unpack         = "[" slot { "," slot } [ "," "..." IDENT ] "]"            (* 리스트 분해 *)
+               | "{" field { "," field } [ "," "..." IDENT ] "}" ;        (* 맵 분해 *)
+slot           = IDENT [ "=" expression ] ;                               (* 기본값은 뒤쪽에만 *)
+field          = ( IDENT | STRING_LIT | INT_LIT ) [ ":" IDENT ] [ "=" expression ] ;
+binding        = IDENT | unpack ;
 type_decl      = "type" IDENT "=" [ "|" ] type NL ;
 fn_decl        = "fn" IDENT "(" [ params ] ")" [ "->" type ] block ;
 if_stmt        = "if" expression block
                  { "else" "if" expression block }
                  [ "else" block ] ;
 while_stmt     = "while" expression block ;
-for_stmt       = "for" IDENT { "," IDENT } "in" expression block ;
-return_stmt    = "return" [ expression ] NL ;
-break_stmt     = "break" NL ;
-continue_stmt  = "continue" NL ;
+for_stmt       = "for" binding { "," binding } "in" expression block ;
+leave          = "return" [ expression ] | "throw" expression | "break" | "continue" ;   (* 문장으로도 식으로도 *)
 try_stmt       = "try" block [ "catch" [ IDENT ] block ] [ "finally" block ] ;   (* 둘 중 하나는 필수 *)
-throw_stmt     = "throw" expression NL ;
 expr_stmt      = expression NL ;
 
 block          = "{" { statement } "}" ;
 params         = param { "," param } [ "," "..." IDENT [ ":" type ] ] ;
-param          = IDENT [ ":" type ] [ "=" expression ] ;   (* 기본값은 뒤쪽에만 *)
+param          = binding [ ":" type ] [ "=" expression ] ;   (* 기본값은 뒤쪽에만 *)
 
 (* === 타입 === *)
 type           = type_atom { "|" type_atom } ;
@@ -341,6 +343,7 @@ primary        = INT_LIT | FLOAT_LIT | STRING_LIT
                | lambda
                | if_expr
                | match_expr
+               | leave
                | parallel_block ;
 
 list_literal   = "[" [ item { "," item } ] "]" ;
@@ -353,7 +356,7 @@ lambda         = "fn" "(" [ params ] ")" [ "->" type ] block ;
 if_expr        = "if" expression block "else" ( block | if_expr ) ;   (* 각 블록은 식으로 끝남 *)
 parallel_block = "parallel" block ;
 match_expr     = "match" expression "{" arm { ( "," | NL ) arm } "}" ;
-arm            = pattern [ "if" expression ] "=>" ( expression | block | return_stmt | throw_stmt | "break" | "continue" ) ;
+arm            = pattern [ "if" expression ] "=>" ( expression | block ) ;
 pattern        = pattern_atom { "|" pattern_atom } ;
 pattern_atom   = "_" | IDENT | literal | ( IDENT | "_" ) ":" type
                | "[" [ pattern { "," pattern } ] [ "," "..." ( IDENT | "_" ) ] "]"
@@ -362,12 +365,12 @@ pattern_atom   = "_" | IDENT | literal | ( IDENT | "_" ) ":" type
 arguments      = item { "," item } { "," IDENT "=" expression } ;
 
 (* === 토큰 === *)
-NL             = <자동 삽입 줄바꿈> ;
+NL             = <자동 삽입 줄바꿈> | ";" ;
 IDENT          = ( unicode_letter | "_" ) { unicode_letter | digit | "_" } ;
 INT_LIT        = digits | "0" ( "x" | "b" | "o" ) radix_digits ;   (* 숫자 사이 "_" 허용 *)
 FLOAT_LIT      = digits [ "." digits ] [ ( "e" | "E" ) [ "+" | "-" ] digits ] ;  (* "." 또는 지수 필수 *)
 STRING_LIT     = '"' { char | escape } '"' | '"""' { char | NL | escape } '"""' ;
-escape         = "\\" ( "n" | "t" | "\\" | '"' ) ;
+escape         = "\\" ( "n" | "t" | "r" | "0" | "\\" | '"' ) ;   (* """ 안에서는 줄 끝의 "\\"도 — 줄 잇기 *)
 ```
 
 ### 4.2 대입과 인덱스 대입
@@ -388,6 +391,34 @@ map["key"] = v   // 맵 키 대입
 리스트의 나머지는 `let [first, ...rest] = xs`로 받는다(원소가 모자라면 에러). **맵 분해** (Phase 68):
 `let {name, age: years, ...rest} = user`는 키 `name`·`age`를 읽어 `name`·`years`로 선언하고 남은 키를 `rest`에 담는다.
 없는 키는 읽기와 똑같이 `key` 에러다.
+
+**기본값** (Phase 75): `let {host, port = 80} = cfg`, `let [name, value = ""] = split(line, "=", 1)`. 키나 원소가 **없을 때만** 쓰고
+그때 계산한다 — 있는 `nil`은 그대로 받는다(매개변수의 기본값과 같다). 리스트에서는 뒤쪽 이름부터 줄 수 있다.
+
+**`for`와 매개변수에서도 분해한다** (Phase 75): 값을 받는 자리에 이름 대신 `[…]`나 `{…}`를 쓴다.
+
+```bang
+for {name, tags = []} in users { print(name, len(tags)) }
+for i, [url, title] in enumerate(rows) { print(i, url, title) }
+let area = points.map(([x, y]) => x * y).sum()
+fn greet({name, age}: User) { return f"{name} ({age})" }
+```
+
+- 타입은 분해 전체에 적는다(`{name, age}: User`). 값이 타입에 맞는지 본 뒤에 꺼낸다.
+- 이런 매개변수에는 이름이 없으므로 이름 있는 인자로 줄 수 없고, 도구(24장)의 매개변수로도 쓸 수 없다.
+
+**식 자리의 `return`·`throw`·`break`·`continue`** (Phase 75): 값이 있어야 할 자리에서 그 흐름을 떠난다. `??`·`or`·if 식·화살표
+함수와 함께 쓴다.
+
+```bang
+let user = find(id) ?? return nil
+let port = cfg?.port ?? throw "port가 필요합니다"
+while true { handle(recv(jobs) ?? break) }
+let fail = msg => throw {kind: "bad", message: msg}
+```
+
+떠나면 계산하던 식은 버려지고 대입도 일어나지 않는다. 다른 작업에서 도는 `spawn` 식 안에서는 쓸 수 없다.
+`bang check`는 `x ?? return` 뒤의 값이 `nil`이 아님을 안다.
 
 **match** (Phase 68): 위에서부터 처음 맞는 갈래 하나를 실행한다. 식으로도 문장으로도 쓴다.
 
@@ -419,7 +450,10 @@ let text = match event {
 **if 식** (Phase 47): 표현식 자리의 `if c { a } else { b }`는 값을 낸다. 각 갈래의 **마지막 문장이
 식**이어야 하며 그 값이 결과다(앞 문장은 자유). `else`는 필수이고 `else if` 체인을 쓸 수 있다.
 문장 자리의 `if`는 기존 if 문이다. 갈래의 값이 맵이면 그대로 쓴다: `if c { {a: 1} } else { {} }` — 마지막 자리의 `{}`는 빈 맵이고,
-`{이름: …}`처럼 블록일 수 없는 모양은 맵이다(Phase 72).
+`{이름: …}`·`{이름}`처럼 블록일 수 없는 모양은 맵이다(Phase 72).
+
+**버려지는 값** (Phase 75): 아무 일도 하지 않는 식이 문장으로 서 있으면 경고한다 — `a == 1`(대입은 `=`), `x => { x + 1 }`(블록이면
+`return`이 필요하다), 함수 첫머리의 설명 문자열(`//` 주석으로). 에러가 나는지 보려고 쓰는 일이 있어 `try` 본문 안은 빼고 본다.
 
 ```bang
 let label = if score >= 90 { "A" } else if score >= 80 { "B" } else { "C" }
@@ -556,6 +590,7 @@ fn f() {
 ```
 
 - 함수가 spawn 결과를 돌려주면(`return spawn g()`) 그 작업은 반환 전에 이미 끝나 있다(`return`은 자동 대기 지점).
+  그래서 `xs.map(x => spawn f(x))`는 하나씩 차례로 돈다 — `parallel_map(xs, f)`를 쓴다. `bang check`가 경고한다 (Phase 75).
 - 자식 하나가 실패하거나 본문에서 예외가 나면 남은 자식은 취소된다(6.3과 같은 규칙).
 - 작업을 함수보다 오래 살리는 방법은 없다 — 오래 도는 작업은 최상위나 바깥 함수에서 spawn한다.
 - (Phase 55 이전에는 함수 본문 조인이 구현되지 않아, 함수가 자식을 기다리지 않고 먼저 반환했다.)
@@ -608,6 +643,38 @@ try { f() } catch e { print(e.kind) }   // 여기서 잡힌다
   다시 던지지 않는다.
 - 예외가 이미 전파 중일 때 함께 끝난 작업의 에러는 stderr 경고로 알린다(정보를 잃지 않게).
 - (Phase 55 이전에는 경고만 출력하고 정상 종료(종료 코드 0)해서 스크립트·CI가 실패를 알 수 없었다.)
+
+**기다리는 중이면 바로** (Phase 75). 결과를 받지 않은 작업, 곧 문장으로 쓴 `spawn f()`가 실패하면 부모는 스코프 끝까지 가지
+않고 **다른 작업을 기다리는 곳**에서 그 에러를 받는다: 채널(`recv`, `for v in ch`, 가득 찬 채널의 `send`, `select`), Future,
+`parallel_map`, `race`. 아래에서 `produce`가 채널을 닫지 못하고 죽어도 `for`는 영원히 기다리지 않는다.
+
+```bang
+fn total(path) {
+    let ch = channel()
+    spawn produce(path, ch)          // 여기서 난 에러는
+    let sum = 0
+    for v in ch { sum += v }         // 여기서 던져진다 (이미 온 값은 먼저 받는다)
+    return sum
+}
+```
+
+- 받은 에러는 보통 에러다: `catch`로 잡을 수 있고, 한 번만 던져진다.
+- 소켓·파일·`sleep`을 기다리는 중에는 끼어들지 않는다 — 요청마다 `spawn handle(conn)` 하는 서버가 요청 하나 때문에 멈추지 않는다.
+  채널에서 일감을 꺼내 `spawn`하는 반복이 일감 하나의 실패로 멈추지 않게 하려면 작업 안에서 잡는다.
+- 결과를 받아 둔 작업(`let f = spawn g()`)의 에러는 끼어들지 않는다. `f`를 쓸 때나 스코프 끝에서 본다.
+
+### 6.4-2a 교착 (Phase 75)
+
+모든 작업이 서로를 기다리기만 하면 — 채널이나 Future를 기다리지 않는 작업이 하나도 없으면 — 프로그램은 영영 멈춘 것이다.
+그러면 기다리던 작업 하나에 `deadlock` 에러를 던진다. 채널을 닫는 것을 잊었거나, 꺼내는 쪽이 먼저 끝난 경우가 대부분이다.
+
+```
+[2:14] 런타임 오류: 교착: 모든 작업이 서로를 기다림 — 이 채널에 값을 보내거나 채널을 닫을 작업이 없음 (다 보냈으면 `close(ch)`)
+```
+
+- 결과를 받아 둔 작업이 실패한 탓이면 `deadlock` 대신 그 작업의 에러를 그 부모에게 던진다.
+- 바깥 세상이 깨울 수 있으면 교착이 아니다: 소켓·파일·입력·프로세스·`sleep`을 기다리는 작업이나 `timeout()`이 하나라도 있으면
+  감지하지 않는다. 거짓 경보는 없지만, 서버가 도는 동안 다른 작업들끼리 멈춘 것은 찾지 못한다 — 시한(`timeout`)을 둔다.
 
 ### 6.4-3 serve_event — 논블로킹 이벤트 루프 서버
 
@@ -729,7 +796,25 @@ print(f"{3.14159:.2f} {1234567:,} {name:>5}")   // 3.14 1,234,567     방
   `{:형식}`만(순서대로), 인자 수와 자리 표시 수가 다르면 `argument` 에러.
 
 **여러 줄 문자열** (Phase 46): `"""..."""`는 줄바꿈을 그대로 담는다. 이스케이프는 같게 처리되고,
-안에 `"`를 그대로 쓸 수 있다. 여는 `"""` 바로 뒤의 줄바꿈도 내용에 포함된다(Python과 같음).
+안에 `"`를 그대로 쓸 수 있다. 소스의 줄바꿈이 CRLF여도 값은 `\n`이다.
+
+**글 묶음** (Phase 75): 여는 `"""` 바로 뒤에서 줄을 바꾸면 코드의 들여쓰기를 값에 넣지 않는다 — 첫 줄바꿈, 닫는 `"""`만 있는 마지막
+줄, 글이 있는 줄들의 공통 들여쓰기를 뺀다. 줄 끝의 `\`는 다음 줄과 잇는다. f-문자열도 같다(넣은 값은 건드리지 않는다).
+
+```bang
+fn prompt(topic) {
+    return f"""
+        {topic}을(를) 설명하세요.
+          - 한 문단으로, \
+        예를 하나 들어서
+    """
+}
+print(prompt("클로저"))
+// 클로저을(를) 설명하세요.
+//   - 한 문단으로, 예를 하나 들어서
+```
+
+들여쓴 그대로 두려면 여는 `"""`와 같은 줄에서 글을 시작한다. 끝에 줄바꿈이 필요하면 빈 줄을 하나 더 둔다.
 
 ---
 
@@ -745,9 +830,9 @@ spawn한 작업 안에서 난 에러는 결과를 꺼낸 줄이 아니라 **작�
 
 ```
 [2:12] 런타임 오류: 맵에 키 'name' 없음 (없을 수 있으면 m[k] ?? 기본값)
-  |
+    |
   2 |     return m.name
-  |            ^
+    |            ^
 호출 경로 (안쪽부터):
   inner (2:12)
   outer (5:13)
@@ -791,8 +876,8 @@ throw <식>
   넘긴 콜백 안에서 잡히지 않은 `throw` 값은 바깥 `catch`에 원래 값 그대로 도착한다(이전에는
   `{kind: "error", message: "잡히지 않은 예외: …"}` 맵으로 바뀌었다). 다른 작업으로 넘긴 Future를 통해
   받은 값은 결과 값과 똑같이 격리된다(6.1 — 안에 든 클로저 상태를 공유하지 않음).
-- catch에서 받은 내장 에러 맵을 `throw e`로 다시 던졌는데 끝내 잡히지 않으면, 원래 에러의
-  메시지·위치·종류로 보고한다 (다시 던져도 정보가 사라지지 않는다).
+- catch에서 받은 맵을 `throw e`로 다시 던졌는데 끝내 잡히지 않으면, **처음 난 자리**와 거기서부터의 호출 경로로
+  보고한다(내장 에러든 직접 던진 맵이든 — Phase 75). 고친 맵(`throw {...e, message: "…"}`)은 새 에러라서 던진 자리로 보고한다.
 - `catch` 블록은 그 try 자신의 핸들러로 보호되지 않는다. catch 안에서 다시
   `throw`하면 더 바깥의 `try`로 전파된다(re-throw).
 - 잡히지 않은 예외는 프로그램을 비정상 종료시킨다("잡히지 않은 예외: …").
@@ -832,6 +917,7 @@ try {
 | `limit` | 실행 한도 초과: 끝나지 않는 재귀, 지나치게 깊은 콜백·값 중첩 (Phase 67), `--max-time`·`--max-memory` (17.1) |
 | `timeout` | 정해진 시간 안에 끝나지 않음: `timeout()`, HTTP의 `timeout_ms`, `tcp_set_timeout` (Phase 69) |
 | `cancelled` | 취소된 작업의 결과를 씀 (Phase 69) |
+| `deadlock` | 모든 작업이 서로를 기다려 더 나아갈 수 없음 (6.4-2a, Phase 75) |
 | `error` | 그 밖의 런타임 에러 |
 
 ```
@@ -855,15 +941,19 @@ try {
 **다른 언어 습관 힌트**: 오류가 Python·JavaScript 습관 때문으로 보이면 사람용 출력 끝에 `= 힌트:` 줄을 붙인다.
 판단은 오류가 난 줄(문자열·주석 제외)을 보고 한다 — 오류 위치가 습관 단어 다음 토큰을 가리키는 경우가 많아서다.
 대상: `elif` `def` `function` `var`/`const` `class` `lambda` `except` `raise` `import x`(문장형) `pass` `None`/`null`/`undefined`
-`True`/`False` `is` `&&`/`||` `!x` `x++` `**` `;` 콜론 블록(`if x:`) Python 조건식(`a if c else b`), 런타임의 `.append`·`.length`
-등(런타임 오류는 메시지에 그 이름이 있을 때만). 같은 줄의 연쇄 오류에는 한 번만 보인다.
+`True`/`False` `is` `&&`/`||` `!x` `x++` `**` `for (…; …)` 콜론 블록(`if x:`) Python 조건식(`a if c else b`), 런타임의 `.append`·`.length`
+등(런타임 오류는 메시지에 그 이름이 있을 때만), `"=" * 40`(→ `repeat`). 같은 줄의 연쇄 오류에는 한 번만 보인다.
+
+**문법 오류는 고칠 곳에 하나씩** (Phase 75): 한 줄에서는 첫 문법 오류만 알린다(뒤의 것은 대개 앞의 것 때문에 생긴다). 닫지 않은
+괄호는 파일 끝이 아니라 연 곳을 가리킨다. 안 쓴 변수의 경고는 그 이름을 가리킨다. 아주 긴 줄은 오류 자리 앞뒤 80자만 보인다
+(`bang compile`로 만든 프로그램은 줄 전체를 보인다).
 
 ```
 [1:9] 리졸브 오류: 정의되지 않은 변수: 'None'
-  |
+    |
   1 | let y = None
-  |         ^
-  = 힌트: 값이 없음은 `nil`
+    |         ^
+    = 힌트: 값이 없음은 `nil`
 ```
 
 **JSON 진단** (AI 에이전트·편집기용): 진단 하나를 JSON 한 줄로 낸다(JSON Lines, 필드 순서 고정).
@@ -1079,6 +1169,8 @@ if r.code != 0 {
 | `file_read_bytes(path)` | 파일 전체를 무손실로 읽기 |
 | `tcp_read_bytes(conn)` | 최대 4096바이트 1회 읽기. EOF면 빈 `bytes` |
 
+`split(b, 구분자[, 횟수])`와 `find(b, 찾을 것)`도 바이트를 받는다 — 구분자는 `str`이어도 된다. 조각은 `bytes`, 위치는 바이트 수다(Phase 75).
+
 쓰기 빌트인은 `str`과 `bytes`를 모두 받는다: `write_file(p, data)`,
 `file_append(p, data)`, `tcp_write(conn, data)`.
 
@@ -1197,8 +1289,9 @@ let r = http_request("PUT", url, bytes_from_str("raw"), {"Content-Type": "text/c
 - 들여쓰기를 4칸 단위로 맞춘다: 줄은 "가장 안쪽 미닫힘 괄호를 연 줄"보다 한 단계 깊고,
   줄 맨 앞의 닫는 괄호는 그 괄호를 연 줄의 수준으로 내어 쓴다. 이항 연산자·`=`·`and`/`or`로 끝난
   줄 다음 줄은 문장 첫 줄보다 한 단계 깊다(콤마는 해당 없음).
-- 줄 끝 공백 제거, 연속 빈 줄은 하나로, 파일 앞뒤 빈 줄 제거, CRLF→LF, 끝에 줄바꿈 하나.
-- 여러 줄 문자열(`"""`)과 블록 주석의 안쪽 줄은 그대로 둔다.
+- 줄 끝의 공백과 `;` 제거(줄 가운데의 `;`는 그대로 — Phase 75), 연속 빈 줄은 하나로, 파일 앞뒤 빈 줄 제거, CRLF→LF, 끝에 줄바꿈 하나.
+- 블록 주석과 여러 줄 문자열(`"""`)의 안쪽 줄은 그대로 둔다. 다만 여는 `"""` 뒤에서 줄을 바꾼 글 묶음(7장)은 공통 들여쓰기가 값에
+  들어가지 않으므로 코드와 함께 옮긴다(Phase 75).
 - 포맷 전후의 토큰열이 다르면(포매터 결함) 파일을 쓰지 않는다. 렉싱 오류가 있는 파일은 건너뛴다.
 - `--check`: 파일을 바꾸지 않고, 포맷이 필요한 파일이 있으면 목록을 출력하고 exit 1.
 
@@ -1208,7 +1301,7 @@ let r = http_request("PUT", url, bytes_from_str("raw"), {"Content-Type": "text/c
 
 - `bang doc split` — 내장 함수. `bang doc` — 내장 함수와 표준 모듈의 목록. 이름이 아니면 이름과 설명에서 찾는다(`bang doc 난수`).
 - `bang doc std/http`, `bang doc lib/util.bang`, `bang doc std/http router` — 모듈의 선언들. import할 때와 같은 방법으로 찾는다.
-  파일 첫머리의 `//` 주석(빈 줄로 끊어진 것)이 모듈의 설명, 선언 바로 위의 주석이 그 선언의 설명이다. `_`로 시작하는 이름은 뺀다.
+  파일 첫머리의 `//` 주석(빈 줄로 끊어진 것)이 모듈의 설명, 선언(`fn`·`type`·`let`) 바로 위의 주석이 그 선언의 설명이다. `_`로 시작하는 이름은 뺀다.
 - `bang doc llms` — 언어 전체를 요약한 `llms.txt`. bang을 모르는 AI에게 그대로 준다.
 
 ### 13.4 `bang lsp` — 언어 서버 (Phase 74)
@@ -1420,7 +1513,7 @@ SQLite가 실행 파일 안에 들어 있다(`sqlite` cargo 기능, 기본 켜�
 |---|---|
 | `db_open(path[, {readonly: bool}])` | 연결(`Db`). 파일이 없으면 만든다. `":memory:"`는 메모리에만 있는 데이터베이스 |
 | `db_query(db, sql[, params])` | 행마다 `{열 이름: 값}` 맵. 행을 돌려주지 않는 문장은 `argument` 에러 |
-| `db_exec(db, sql[, params])` | `{changes, last_id}`. `params`가 없으면 `;`로 나눈 여러 문장을 실행할 수 있다 |
+| `db_exec(db, sql[, params])` | `{changes, last_id}`. `changes`는 문장이 직접 바꾼 행의 수(외래 키나 트리거가 함께 바꾼 것은 세지 않는다). `params`가 없으면 `;`로 나눈 여러 문장을 실행할 수 있다 |
 | `db_transaction(db, f)` | `f()`를 트랜잭션 안에서 부르고 그 결과를 돌려준다 |
 | `db_close(db)` | 닫는다. 그 뒤의 사용은 `io` 에러. 참조가 모두 사라지면 저절로 닫힌다 |
 
@@ -1447,6 +1540,7 @@ SQLite가 실행 파일 안에 들어 있다(`sqlite` cargo 기능, 기본 켜�
 | `url_encode(s)` / `url_decode(s)` | RFC 3986의 unreserved 글자 말고는 `%XX`. `url_decode`는 `+`를 그대로 둔다 |
 | `url_encode(map)` | 쿼리 문자열. `nil`인 값은 빼고, 리스트는 같은 이름을 되풀이한다 |
 | `url_parse(url)` | `{scheme, host, port, path, query, fragment}`. `port`는 없으면 http 80·https 443, `path`는 푼 것, `query`는 맵(같은 이름이 여럿이면 마지막). `/a?b=1`처럼 경로만 줘도 된다 |
+| `password_hash(암호[, 반복])` / `password_verify(암호, 저장한 글)` | 암호를 저장하고 확인한다 (Phase 75). PBKDF2-HMAC-SHA256, 기본 60만 번. 결과 `pbkdf2_sha256$반복$소금$해시`에 확인에 필요한 것이 다 들어 있다(Django와 같은 형식). 일부러 느리다 — 수백 ms |
 | `random_bytes(n)` / `uuid([4\|7])` | 운영체제의 암호용 난수 / UUID. 7은 만든 시각 순으로 정렬된다 |
 | `format_time(ms[, fmt[, tz]])` | 기본 형식 `"%Y-%m-%d %H:%M:%S"`, 기본 시간대 UTC |
 | `parse_time(s[, fmt[, tz]])` | 유닉스 시각(ms). 형식을 생략하면 ISO 8601. 글에 시차가 없으면 `tz`(기본 UTC)로 본다 |
@@ -1547,6 +1641,9 @@ http_serve("127.0.0.1:8080", handle, {on_listen: addr => print("http://" + addr)
 | `sse(fn(보내기))` | Server-Sent Events: `보내기(데이터[, 이벤트 이름])` |
 | `error(status[, message])` | `throw http.error(404, "없음")` → `{"error": "없음"}` 404 (`router` 안에서) |
 | `body(req[, 타입])` | JSON 본문을 읽고 타입을 확인한다. 잘못되면 400 |
+| `query(req, 타입)` | 쿼리를 타입에 맞게 읽는다: `"2"` → `int`, 되풀이된 이름 → `list[T]`. 타입에 없는 이름은 버리고, 맞지 않으면 400 (Phase 75) |
+| `form(req[, 타입])` | HTML 폼의 본문(urlencoded·`multipart/form-data`). 올린 파일은 `{name, type, data: bytes}`. 타입을 주면 `query`와 같은 규칙 — 오지 않은 체크박스(`bool`)는 `false`, 여러 개 고르기는 `[]`, 빈칸은 `T?`면 `nil` (Phase 75) |
+| `sign(값, 비밀[, max_age])` `unsign(글, 비밀)` | 값을 서명한 글로 바꾸고 되찾는다(로그인 쿠키·메일 속 링크). 고쳤거나 기한이 지났으면 `nil`. 내용은 감춰지지 않는다 (Phase 75) |
 | `cookies(req)` `cookie(이름, 값[, max_age, …])` | 쿠키 읽기 / `Set-Cookie` 값 (기본 `HttpOnly; Secure; SameSite=Lax`) |
 | `files(디렉터리)` | 파일을 보내는 처리기. `..`와 숨은 파일은 404 |
 | `assets(이름 => asset("폴더/" + 이름))` | 프로그램에 딸린 파일을 보내는 처리기 — `bang build`로 만든 실행 파일 안에서도 돈다(25장) |
@@ -1562,6 +1659,7 @@ http_serve("127.0.0.1:8080", handle, {on_listen: addr => print("http://" + addr)
 `cli.run(f)`는 함수 하나를, `cli.run({이름: f, …})`는 하위 명령들을 명령줄 도구로 만든다. 이름·타입·기본값·설명은 `fn_info`에서 읽는다.
 기본값이 없는 매개변수는 자리로, 있는 것은 `--이름 값`으로 받는다(`bool`은 `--이름`/`--no-이름`, 리스트는 되풀이). 돌려준 값이 `nil`이
 아니면 출력한다(맵·리스트는 JSON). `--help`를 만들어 주고, 잘못 부르면 까닭과 사용법을 stderr에 쓰고 종료 코드 2로 끝난다.
+사용자에게 알릴 실패는 `cli.fail("메시지"[, 종료 코드])` — 호출 경로 없이 메시지만 보이고 끝난다(기본 1, Phase 75).
 
 ### 22.3 `std/log`
 

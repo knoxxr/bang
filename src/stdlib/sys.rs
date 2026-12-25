@@ -165,7 +165,7 @@ fn attend(
                 let r = vm.call_value(f, [VmValue::str(line)], span)?;
                 Ok(!matches!(r, VmValue::Bool(false)))
             };
-            while let Some(VmValue::Bytes(b)) = out.recv()? {
+            while let Some(VmValue::Bytes(b)) = out.recv_inner()? {
                 if !lines.feed(&b, &mut sink)? {
                     out.close();
                     err.close();
@@ -215,7 +215,7 @@ fn pump(pipe: Option<impl Read + Send + 'static>, limit: Option<usize>) -> Arc<B
 }
 
 fn gather(from: &Arc<BangChannel>, into: &mut Vec<u8>) -> Result<(), RuntimeError> {
-    while let Some(v) = from.recv()? {
+    while let Some(v) = from.recv_inner()? {
         if let VmValue::Bytes(b) = v {
             into.extend_from_slice(&b);
         }

@@ -10,6 +10,7 @@ pub mod conn;
 pub mod cycles;
 #[cfg(feature = "sqlite")]
 pub mod db;
+pub mod deadlock;
 pub mod diagnostics;
 pub mod digest;
 pub mod docs;

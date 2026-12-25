@@ -196,6 +196,7 @@ const AOT_VM_CORPUS: &[(&str, &str)] = &[
     ("str_of_float", "print(str(2.0) + \"|\" + str(0.1) + \"|\" + str(1 / 3))"),
     ("truthiness", "fn t(v) {\n if v { return 1 }\n return 0\n}\nprint(t(0), t(1), t(\"\"), t(\"a\"), t(nil), t(0.0), t(false), t(true))\nprint(not 0, not \"\", 0 or \"기본\", 1 and 2, bool(0), bool(\"x\"))"),
     ("while_truthy", "let n = 3\nlet s = 0\nwhile n {\n s = s + n\n n = n - 1\n}\nprint(s)"),
+    ("err_wide", "if true {\n\tprint(\"한글 é 😀\" + str(1 / 0))\n}"),
     ("compare", "print(1 < 2, 2 <= 2, 3 > 4, \"a\" < \"b\", \"가\" > \"a\", 1 == 1.0, 1 == true, \"x\" == \"x\", nil == nil)"),
     ("builtins", "print(floor(2.7), ceil(2.1), round(2.5), round(-2.5), pow(2, 10), pow(2.0, 3), pow(2, -1), sqrt(16), abs(-3), abs(-2.5), min(3, 1), max(1, 2.5))"),
     ("casts", "print(int(\"42\"), int(\" 7 \"), int(3.9), int(-3.9), int(true), float(\"1.5\"), float(2), str(12), str(true), str(nil))"),

@@ -62,7 +62,7 @@ impl Diagnostic {
     pub fn human(&self, source: &str) -> String {
         let mut out = with_context(&self.display, self.span, source);
         if let Some(h) = self.hint {
-            out.push_str("\n  = 힌트: ");
+            out.push_str(&format!("\n{:1$} = 힌트: ", "", gutter(self.span.line)));
             out.push_str(h);
         }
         if !self.trace.is_empty() {
@@ -161,9 +161,55 @@ pub fn with_context(message: &str, span: Span, source: &str) -> String {
     if span.line == 0 {
         return message.to_string();
     }
-    let line_text = source.lines().nth(span.line.saturating_sub(1)).unwrap_or("");
-    let pointer_offset = span.col.saturating_sub(1);
-    format!("{message}\n  |\n{:>3} | {line_text}\n  | {:>pointer_offset$}^", span.line, "")
+    let line = source.lines().nth(span.line.saturating_sub(1)).unwrap_or("");
+    let (line_text, at) = around(line, span.col.saturating_sub(1));
+    // 화면에서 차지하는 칸만큼 띄워야 한글이 섞인 줄에서도 `^`가 그 글자를 가리킨다
+    let mut pad: String =
+        line_text.chars().take(at).map(|c| if c == '\t' { "\t" } else { &"  "[..columns(c)] }).collect();
+    pad.extend(std::iter::repeat_n(' ', at.saturating_sub(line_text.chars().count())));
+    let gutter = gutter(span.line);
+    format!("{message}\n{0:gutter$} |\n{1:>gutter$} | {line_text}\n{0:gutter$} | {pad}^", "", span.line)
+}
+
+/// 줄 번호 칸의 너비.
+fn gutter(line: usize) -> usize {
+    line.to_string().len().max(3)
+}
+
+/// 두 칸을 차지하는 글자들 (한글·한자·가나·전각·그림 글자).
+pub(crate) const WIDE: [(u32, u32); 9] = [
+    (0x1100, 0x115F),
+    (0x2E80, 0x303E),
+    (0x3041, 0xA4CF),
+    (0xAC00, 0xD7A3),
+    (0xF900, 0xFAFF),
+    (0xFE30, 0xFE6F),
+    (0xFF00, 0xFF60),
+    (0x1F300, 0x1FAFF),
+    (0x20000, 0x3FFFD),
+];
+
+/// 글자가 터미널에서 차지하는 칸 수.
+fn columns(c: char) -> usize {
+    match c as u32 {
+        0x300..=0x36F | 0x200B..=0x200D | 0xFE00..=0xFE0F => 0,
+        n if WIDE.iter().any(|(a, b)| (*a..=*b).contains(&n)) => 2,
+        _ => 1,
+    }
+}
+
+/// 아주 긴 줄은 `at` 글자의 앞뒤만 보인다: (보일 글, 그 안에서의 자리).
+fn around(line: &str, at: usize) -> (std::borrow::Cow<'_, str>, usize) {
+    const LONG: usize = 240;
+    const SIDE: usize = 80;
+    let len = line.chars().count();
+    if len <= LONG {
+        return (line.into(), at.min(len + 1));
+    }
+    let from = at.min(len).saturating_sub(SIDE);
+    let shown: String = line.chars().skip(from).take(SIDE * 2).collect();
+    let (head, tail) = (if from > 0 { "…" } else { "" }, if from + SIDE * 2 < len { "…" } else { "" });
+    (format!("{head}{shown}{tail}").into(), at.min(len) - from + head.chars().count())
 }
 
 fn json_str(s: &str) -> String {
@@ -234,10 +280,19 @@ pub fn hint_for(stage: &str, message: &str, line: &str) -> Option<&'static str> 
         if message.contains("'remove'") {
             return Some("리스트에서 빼려면 슬라이스로 새 리스트를 만드세요: `xs = xs[:-1]`");
         }
+        if message.contains("*: Str * Int") || message.contains("*: Int * Str") {
+            return Some("글을 되풀이하려면 `repeat(글, 횟수)`");
+        }
+        if message.contains("*: List * Int") {
+            return Some("같은 값의 리스트는 `range(n).map(_ => 값)`");
+        }
         if message.starts_with("필드 접근: Nil") {
             return Some("nil일 수 있는 값은 `x?.이름`으로 읽고 `?? 기본값`을 붙이세요");
         }
         return None;
+    }
+    if message.starts_with("사용되지 않은 변수") {
+        return Some("일부러 쓰지 않는 것이면 이름을 `_`로 시작하세요");
     }
     let code = code_only(line);
     let trimmed = code.trim();
@@ -299,14 +354,14 @@ pub fn hint_for(stage: &str, message: &str, line: &str) -> Option<&'static str> 
     if code.contains("&&") || code.contains("||") {
         return Some("`&&` `||` 대신 `and` `or`");
     }
+    if starts("for") && code.contains(';') {
+        return Some("반복은 `for i in range(n) { ... }`");
+    }
     if code.contains("++") || code.contains("--") {
         return Some("`x++` 대신 `x += 1`");
     }
     if code.contains("**") {
         return Some("거듭제곱은 `pow(a, b)`");
-    }
-    if code.contains(';') {
-        return Some("세미콜론은 쓰지 않습니다 — 줄바꿈이 문장의 끝입니다");
     }
     if code.char_indices().any(|(i, c)| c == '!' && !code[i + 1..].starts_with('=')) {
         return Some("`!x` 대신 `not x`");
@@ -348,7 +403,7 @@ mod tests {
         assert!(h("if a && b {").unwrap().contains("and"));
         assert!(h("if !x {").unwrap().contains("not x"));
         assert!(h("x++").unwrap().contains("+= 1"));
-        assert!(h("let z = 1;").unwrap().contains("세미콜론"));
+        assert!(h("for (let i = 0; i < n; i++) {").unwrap().contains("range"));
         assert!(h("import json").unwrap().contains("import(\""));
         assert!(h("print(2 ** 3)").unwrap().contains("pow"));
         assert!(h("switch (x) {").unwrap().contains("match"));
@@ -374,6 +429,16 @@ mod tests {
         assert_eq!(h("let v = if c { 1 } else { 2 }"), None);
         assert_eq!(h("let m = import(\"lib/a.bang\")"), None);
         // 런타임 에러는 메시지가 맞을 때만
+        let long = format!("let xs = [{}x{}]", "1, ".repeat(40_000), ", 1".repeat(40_000));
+        let text = with_context("오류", Span::new(1, 120_011), &long);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[2].chars().count() < 200 && lines[2].contains("…"), "{text}");
+        let at = |s: &str, c: char| s.chars().position(|x| x == c);
+        assert_eq!(at(lines[2], 'x'), at(lines[3], '^'), "{text}");
+        assert_eq!(with_context("오류", Span::new(1, 5), "가 나 = 1"), "오류\n    |\n  1 | 가 나 = 1\n    |       ^");
+        let text = with_context("오류", Span::new(12345, 3), &format!("{}\t\tx", "\n".repeat(12344)));
+        assert!(text.ends_with("\n      |\n12345 | \t\tx\n      | \t\t^"), "{text}");
+        assert!(hint_for("runtime", "*: Str * Int 연산 불가", "\"=\" * 40").is_some_and(|h| h.contains("repeat")));
         assert_eq!(hint_for("runtime", "0으로 나눌 수 없음", "print(xs.length / 0)"), None);
     }
 

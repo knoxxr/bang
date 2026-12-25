@@ -581,3 +581,14 @@ print(type(f), if false { nil } else { {a: 1, b: 2} })
 "#);
     assert_eq!(out, "{value: 7, output: 하나 2\n작업\n작업\n}\ntrue\n잃지 않는다\n실패\ntrue\nMap {a: 1, b: 2}\n");
 }
+
+/// 모델은 이름으로 인자를 준다 — 이름 없는 매개변수(분해)를 가진 함수는 도구가 될 수 없다 (Phase 75).
+#[test]
+fn tools_need_named_parameters() {
+    let out = ok(r#"
+let tool = import("std/tool")
+fn move({x, y}, fast = false) { return [x, y, fast] }
+try { tool.of(move) } catch e { print(e.kind, e.message) }
+"#);
+    assert_eq!(out, "argument 도구의 매개변수에는 이름이 있어야 함: move의 {x, y}\n");
+}

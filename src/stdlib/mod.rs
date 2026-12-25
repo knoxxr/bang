@@ -89,7 +89,7 @@ pub static BUILTINS: &[Builtin] = &[
     b("range", 1, 3, collections::b_range), // 17
     b("assert", 1, 2, core::b_assert), // 18
     b("exit", 0, 1, core::b_exit), // 19
-    b("split", 1, 2, string::b_split), // 20
+    b("split", 1, 3, string::b_split), // 20
     b("join", 2, 2, string::b_join), // 21
     b("trim", 1, 1, string::b_trim), // 22
     b("trim_start", 1, 1, string::b_trim_start), // 23
@@ -240,6 +240,8 @@ pub static BUILTINS: &[Builtin] = &[
     b("capture", 1, 1, core::b_capture), // 168
     b("is_main", 0, 0, core::b_is_main), // 169
     b("asset", 1, 1, core::b_asset), // 170
+    b("password_hash", 1, 2, encoding::b_password_hash), // 171
+    b("password_verify", 2, 2, encoding::b_password_verify), // 172
 ];
 
 /// 이름 → 번호.

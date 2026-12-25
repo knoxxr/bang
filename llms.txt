@@ -10,21 +10,23 @@ async/await 색칠 없음, GIL 없음, 락 없음. `spawn` 한 단어가 동시�
 
 ## 문법 핵심
 
-- 문장 종결 = 줄바꿈 (세미콜론 없음). 줄을 이으려면 이항 연산자/콤마를 줄 끝에 둔다.
+- 문장 종결 = 줄바꿈. 한 줄에 여럿이면 `;`로 나눈다 (줄 끝에는 쓰지 않음). 줄을 이으려면 이항 연산자/콤마를 줄 끝에 둔다.
 - 변수: `let x = 10`  (재대입: `x = 20`)
 - 함수: `let f = fn(a, b) { return a + b }`  또는  `fn f(a, b) { return a + b }`
   (둘은 동일 — 이름 있는 fn은 `let name = fn` 로 디슈가됨. 재귀·상호재귀·전방참조 가능)
 - 클로저는 변수를 붙잡는다. 반복문·블록 안에서 선언한 변수는 실행할 때마다 새 변수 (JS `let`과 같음 — 루프 안 클로저가 각자 값을 봄)
-- 화살표 함수: `x => x * 2`, `(a, b = 1) => a + b`, `() => 1`. `=> { ... }`는 블록(return 필요), 맵은 `x => {id: x}`(축약 `{x}`·빈 맵만 괄호로 감쌈)
+- 화살표 함수: `x => x * 2`, `(a, b = 1) => a + b`, `() => 1`. `=> { ... }`는 블록(return 필요), 맵은 `x => {id: x}`·`x => {x}`(빈 맵만 괄호로 감쌈)
 - 매개변수: 기본값 `fn greet(name, g = "안녕")` (호출마다 새로 평가), 이름 있는 인자 `greet(g = "hi", name = "a")`
   (내장 함수에는 안 됨), 나머지 `fn f(a, ...rest)`, 펼치기 `f(...list)` `f(...map)`(맵 = 이름 있는 인자)
 - 메서드 문법: `s.upper()`, `xs.sort()`, `m.keys()`, `xs.map(f).filter(g)` = 빌트인 `f(x, ...)`
   (값 의미론: `xs.sort()`는 새 리스트 반환, xs 불변. `xs.push(v)` 단독 문장은 에러 → `xs = xs.push(v)` / `xs += [v]`)
 - 여러 줄 사슬: 다음 줄을 `.`로 시작하면 이어진다 (`xs\n    .filter(x => x > 1)\n    .map(f)`)
-- 분해: `let [a, b] = [1, 2]`, `let [first, ...rest] = xs`, `let {name, age: years, ...rest} = user`
+- 분해: `let [a, b] = [1, 2]`, `let [first, ...rest] = xs`, `let {name, age: years, ...rest} = user`, 기본값 `let {host, port = 80} = cfg`(키가 없을 때만).
+  `for`와 매개변수에서도: `for {name, tags = []} in users`, `for i, [k, v] in enumerate(rows)`, `points.map(([x, y]) => x * y)`, `fn f({name, age}: User)`
 - 펼치기·짧은 표기: `[...a, 1]`, `{...defaults, port: 1}`, `{name, age}`, `{[key]: v}`
 - nil 다루기: `x ?? 기본값`(nil일 때만), `m.k ?? d` / `m[k] ?? d` / `xs[i] ?? d`(없는 키·인덱스도 기본값),
   `cfg?.db?.host ?? "localhost"`, `x?.f()`. `n ?? 0`과 다른 연산을 섞을 때는 괄호: `(n ?? 0) + 1`
+- 식 자리에서 떠나기: `let u = find(id) ?? return nil`, `let port = cfg?.port ?? throw "port 없음"`, `recv(ch) ?? break`
 - if 식: `let x = if c { 1 } else { 2 }` (else 필수, 각 갈래 마지막이 값)
 - 주석: `// 한 줄`, `/* 블록 */`
 - 식별자: 한글 가능 (`let 이름 = "방"`)
@@ -33,7 +35,7 @@ async/await 색칠 없음, GIL 없음, 락 없음. `spawn` 한 단어가 동시�
   키는 str 또는 int: `{1: "a"}` — 1과 "1"은 다른 키)
 - 나눗셈: `/`는 항상 float (`8 / 2` → `4.0`), 정수 몫은 `idiv(a, b)` (`//`는 주석이라 연산자 아님)
 - 참거짓: Python과 같음 — `false nil 0 0.0 "" [] {}`는 거짓 (`if not items`)
-- 문자열 이스케이프: `\n \t \r \0 \\ \"`, 여러 줄 문자열: `"""..."""`
+- 문자열 이스케이프: `\n \t \r \0 \\ \"`, 여러 줄 문자열: `"""..."""` — 여는 `"""` 뒤에서 줄을 바꾸면 첫 줄바꿈·마지막 줄·공통 들여쓰기를 뺀다(f-문자열도, 줄 끝 `\`는 잇기)
 - f-문자열: `f"안녕 {name}, {n * 2}개, {pi:.2f}, {big:,}, {s:>8}"` (`{{`=`{`), 함수형: `format("{} {:.1f}", a, b)`
 - 숫자: `1_000`, `0xff`, `0b1010`, `0o17`, `1e3`, `2.5e-3`
 - 인덱싱: `xs[0]`, `m["key"]`, 필드: `m.key` (맵 키 접근) — **없는 키는 에러**,
@@ -49,7 +51,7 @@ if x > 0 { print("+") } else { print("-") }
 while i < 10 { i = i + 1 }
 for item in [1, 2, 3] { print(item) }      // list/str/map(키)/bytes/channel 순회
 for k, v in m { print(k) }                  // 맵 [키, 값] 쌍
-for i, x in enumerate(xs) { print(i) }      // 원소 분해
+for i, x in enumerate(xs) { print(i) }      // 원소 분해. 맵이면 for {name} in users { print(name) }
 return v
 break                                       // continue도 같음
 ```
@@ -85,7 +87,7 @@ try {
 } finally {
     print("항상 실행")         // return·break로 나가도 실행. catch 이름과 finally는 생략 가능
 }
-// kind: zero_division overflow index key type argument value io assertion import permission limit timeout cancelled error
+// kind: zero_division overflow index key type argument value io assertion import permission limit timeout cancelled deadlock error
 ```
 
 ### 타입 (선택 — 적으면 실행 전 `bang check`와 실행 중 모두 검사)
@@ -148,10 +150,13 @@ cancel(f)                                   // Future 취소 (is_done(f)로 확�
 - 컨테이너(list/map/str)는 **값** — 인자 전달·spawn 캡처·채널 송신 시 복제된다.
   따라서 데이터 레이스가 불가능하다. (함수/채널/future는 참조로 공유)
 - 모든 spawn은 함수 본문이나 parallel 블록에 뿌리내리고 스코프 끝에서 자동 조인. 하나가 실패하면 형제는 취소되고 그 에러가 던져진다.
+- 함수는 자식 작업을 기다린 뒤에 끝난다 → `xs.map(x => spawn f(x))`는 하나씩 돈다. 여럿을 함께: `parallel_map(xs, f)`
+- 결과를 받지 않은 `spawn f()`가 실패하면, 부모가 채널·작업을 기다리는 곳(`for v in ch`, `recv`, `parallel_map` 등)에서 그 에러가 던져진다
+- 모든 작업이 서로를 기다리면 `deadlock` 에러 — 대개 생산자가 `close(ch)`를 잊은 것
 - 취소·시한은 안에서 catch로 잡히지 않는다(finally는 실행됨). `timeout(...)`을 부른 쪽에서 잡는다.
 - `print`만 Future를 깊게 해소해 표시한다.
 
-## 내장 함수 (171개)
+## 내장 함수 (173개)
 
 기본: `print(...)` `str(x)` `int(x[, 진법])` `float(x)` `bool(x)` `len(x)` `type(x)`
 `assert(cond[,msg])` `assert_eq(actual, expected)` `exit([code])` `input()`→str, EOF면 nil `print_err(...)` `args()`→[스크립트, 인자...] `range([s,]e[,step])`(정수만: 절반은 `range(idiv(n, 2))`)
@@ -165,7 +170,7 @@ cancel(f)                                   // Future 취소 (is_done(f)로 확�
 
 맵: `keys(m)` `values(m)` `has(m,k)` `get(m,k[,default])`(리스트도: `get(xs, i, 기본값)`) `merge(m1,m2)` `omit(m,k,...)`→키를 뺀 새 맵
 
-문자열: `split(s[,sep])`(sep 생략 = 공백 덩어리) `join(l,sep)` `trim(s)` `trim_start(s)` `trim_end(s)`
+문자열: `split(s[,sep[,횟수]])`(sep 생략 = 공백 덩어리, `split("a=b=c", "=", 1)`→[a, b=c]) `join(l,sep)` `trim(s)` `trim_start(s)` `trim_end(s)`
 `replace(s,from,to)` `starts_with(s,p)` `ends_with(s,p)` `upper(s)` `lower(s)`
 `contains(s,sub)`(문자열 전용) `find(s,sub)`→인덱스(-1 없음) `chars(s)` `repeat(s,n)` `ord(s)` `chr(n)` `format(fmt, ...)`
 
@@ -181,6 +186,7 @@ JSON/시간/난수: `json_parse(s)`→value `json_stringify(v[, 들여쓰기])`�
 해시·부호화: `hash("sha256"|"sha512"|"sha1"|"md5", data)`→bytes `hmac(alg, key, data)`→bytes (16진수는 `.bytes_to_hex()`)
 `base64_encode(data[, "url"])`→str `base64_decode(s)`→bytes `url_encode(s|맵)`→"a%20b"|"k=v&…" `url_decode(s)`
 `url_parse(url)`→{scheme,host,port,path,query:{},fragment} `random_bytes(n)`(암호용) `uuid([7])`
+`password_hash(암호)`→저장할 글 `password_verify(암호, 저장한 글)`→bool (로그인 암호는 hash가 아니라 이것으로)
 
 정규식(자체 엔진): `regex_match(s,pat)`→bool `regex_find(s,pat)`→str|nil
 `regex_find_all(s,pat)`→list `regex_groups(s,pat)`→[전체,g1,...]|nil `regex_groups_all(s,pat)`→매치마다 [전체,g1,...]
@@ -196,7 +202,7 @@ JSON/시간/난수: `json_parse(s)`→value `json_stringify(v[, 들여쓰기])`�
 
 바이트(불변, 리터럴 없음): `bytes_from_str(s)` `bytes_to_str(b)`(비-UTF8이면 에러)
 `bytes_from_hex(s)` `bytes_to_hex(b)` `file_read_bytes(p)` `tcp_read_bytes(c)`
-`len(b)` `b[i]`→0..255 `slice(b,s,e)` `a + b` `a == b`. `b[i] = v`는 에러(불변)
+`len(b)` `b[i]`→0..255 `slice(b,s,e)` `split(b, sep)` `find(b, x)` `a + b` `a == b`. `b[i] = v`는 에러(불변)
 
 데이터베이스(SQLite 내장): `db_open(path | ":memory:")`→db `db_query(db, sql[, [값] | {이름: 값}])`→[{열: 값}]
 `db_exec(db, sql[, 값])`→{changes,last_id} `db_transaction(db, fn)`(에러면 되돌림) `db_close(db)`. SQL의 자리는 `?` 또는 `:이름`
@@ -227,9 +233,11 @@ CSV: `csv_parse(text)`→[[str]] `csv_stringify(rows)`→text
 
 - `let http = import("std/http")`: `http.router({"GET /users/{id}": fn(req) {...}, "POST /users": create, "GET /static/{path...}": http.files("public")})`→처리기(실행 파일에 넣을 때는 `http.assets(name => asset("public/" + name))`),
   `req.params.id`, `http.json(v[, status])` `http.html(s)` `http.redirect(url)` `http.sse(fn(emit) { emit({n: 1}) })` `http.body(req, Type)`(JSON 본문 검사, 틀리면 400)
+  `http.query(req, Type)`(쿼리를 타입에 맞게: "2"→int) `http.form(req, Type)`(HTML 폼, 올린 파일은 {name, type, data: bytes})
+  `http.sign(값, 비밀[, max_age])`→글 `http.unsign(글, 비밀)`→값|nil(로그인 쿠키: 고쳤거나 지났으면 nil)
   `throw http.error(404, "메시지")` `http.cookies(req)` `http.cookie(name, value)` `http.logged(h)` `http.cors(h)` `http.escape(s)`
   `http.with_server(handler, fn(base) { http_get(base + "/") })`(시험용) `http.retry(() => http_get(url))`
-- `let cli = import("std/cli")`: `cli.run(f)` / `cli.run({name: f, ...})` — 함수의 매개변수·타입·기본값·주석에서 명령줄 인자와 --help를 만든다
+- `let cli = import("std/cli")`: `cli.run(f)` / `cli.run({name: f, ...})` — 함수의 매개변수·타입·기본값·주석에서 명령줄 인자와 --help를 만든다. 알릴 실패는 `cli.fail("메시지")`
 - `let claude = import("std/claude")`: `claude.ask("질문"[, {system, model, effort, output: 타입, tools: [함수], approve, on_text, max_turns}])`→글(output을 주면 검사된 값).
   `claude.chat({system})`→`c.ask(...)` 이어지는 대화. `claude.run(messages, tools = [...])`→`{text, value, messages, usage}`. `claude.file("a.pdf")`. 열쇠는 ANTHROPIC_API_KEY
 - `let mcp = import("std/mcp")`: `mcp.serve([함수])` stdio 서버, `mcp.handler([함수])` http_serve·라우터용, `mcp.with_client(["명령", ...] | url, fn(c) { c.tools(); c.call("이름", {입력}) })`
@@ -312,7 +320,6 @@ bang --allow-read=./data --allow-net=api.example.com x.bang   # 허가한 것만
 - `async`/`await` 키워드 없음 — 그냥 `spawn` 쓰고 값처럼 사용
 - 클래스/상속 없음 — 맵 + 클로저 사용
 - 락/뮤텍스 없음 — 값 의미론이 공유를 제거, 조율은 채널로
-- 세미콜론 없음 — 줄바꿈이 종결
 - `null` 아님 — `nil`
 - `switch` 없음 — `match`. `a ? b : c` 없음 — `if a { b } else { c }`
 - `struct`/`interface`/`enum` 없음 — `type`

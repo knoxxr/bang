@@ -15,6 +15,12 @@
 // - list 매개변수와 `...나머지`는 여러 값을 받는다 (--tag a --tag b).
 // - 돌려준 값이 nil이 아니면 출력한다 (맵·리스트는 JSON).
 // - 잘못 부르면 사용법을 stderr에 보이고 종료 코드 2로 끝난다.
+// - 사용자에게 알릴 실패는 cli.fail("메시지")로: 메시지만 stderr에 보이고 종료 코드 1로 끝난다.
+
+// 도구를 멈추고 까닭을 알린다. 호출 경로 없이 메시지만 보인다.
+fn fail(message: str, code: int = 1) {
+    throw {kind: "cli", message: message, code: code}
+}
 
 fn _fail(message, usage) {
     throw {kind: "usage", message: message, usage: usage}
@@ -220,6 +226,10 @@ fn run(target, argv: list? = nil, name: str? = nil) {
         if type(e) == "Map" and get(e, "kind") == "usage" {
             print_err(f"{e.message}\n{e.usage}")
             exit(2)
+        }
+        if type(e) == "Map" and get(e, "kind") == "cli" {
+            print_err(f"오류: {e.message}")
+            exit(e.code)
         }
         throw e
     }

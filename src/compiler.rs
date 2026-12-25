@@ -584,23 +584,44 @@ impl Compiler {
                 self.bind_types(&[name.as_str()]);
             }
             StmtKind::LetUnpack { names, rest, value } => {
-                let all: Vec<&str> = names.iter().chain(rest).map(String::as_str).collect();
+                let all: Vec<&str> = names.iter().map(|n| &n.name).chain(rest).map(String::as_str).collect();
+                let min = names.iter().take_while(|n| n.default.is_none()).count() as u16;
                 self.let_many(&all, sp, |c, base| {
                     let src = c.any(value);
                     let n = names.len() as u16;
-                    let op = if rest.is_some() { Op::UnpackRest { src, base, n } } else { Op::Unpack { src, base, n } };
+                    let op = match rest {
+                        _ if min < n => Op::UnpackSome { src, base, n, min, rest: rest.is_some() },
+                        Some(_) => Op::UnpackRest { src, base, n },
+                        None => Op::Unpack { src, base, n },
+                    };
                     c.emit(op, sp);
+                    for (i, d) in names.iter().enumerate().filter_map(|(i, n)| Some((i, n.default.as_ref()?))) {
+                        let r = base + i as u16;
+                        let j = c.emit(Op::JumpIfArg { r, off: 0 }, sp);
+                        c.expr(d, r, true);
+                        c.patch(j);
+                    }
                 });
             }
             StmtKind::LetFields { fields, rest, value } => {
-                let all: Vec<&str> = fields.iter().map(|(_, n)| n).chain(rest).map(String::as_str).collect();
+                let all: Vec<&str> = fields.iter().map(|p| &p.name).chain(rest).map(String::as_str).collect();
                 self.let_many(&all, sp, |c, base| {
                     let src = c.any(value);
                     let keys = c.alloc_n(fields.len());
-                    for (i, (k, _)) in fields.iter().enumerate() {
-                        let key = keys + i as u16;
-                        c.load_key(k, key, sp);
-                        c.emit(Op::Index { dst: base + i as u16, obj: src, key }, sp);
+                    for (i, p) in fields.iter().enumerate() {
+                        let (key, dst) = (keys + i as u16, base + i as u16);
+                        c.load_key(&p.key, key, sp);
+                        let missing = p.default.as_ref().map(|d| {
+                            c.emit(Op::In { dst, a: key, b: src, neg: false }, sp);
+                            (d, c.emit(Op::JumpF { a: dst, off: 0 }, sp))
+                        });
+                        c.emit(Op::Index { dst, obj: src, key }, sp);
+                        if let Some((d, j)) = missing {
+                            let end = c.emit(Op::Jump { off: 0 }, sp);
+                            c.patch(j);
+                            c.expr(d, dst, true);
+                            c.patch(end);
+                        }
                     }
                     if rest.is_some() {
                         let n = fields.len() as u16;
@@ -1151,6 +1172,10 @@ impl Compiler {
                 self.emit(Op::Release { r: t }, e.span);
             }
             ExprKind::Match { subject, arms } => self.match_expr(subject, arms, None, e.span),
+            ExprKind::Spawn(inner) => {
+                let t = self.alloc();
+                self.spawn(inner, t, false, e.span);
+            }
             _ => {
                 let t = self.alloc();
                 self.expr(e, t, true);
@@ -1286,13 +1311,15 @@ impl Compiler {
                 self.deliver(t, dst, sp);
             }
 
+            ExprKind::Leave(s) => self.stmt(s),
+
             // 파서는 인자·리스트 원소 자리에만 만들고, 그 자리들은 따로 처리한다
             ExprKind::Spread(_) => self.error("`...`는 호출 인자·리스트·맵 안에서만 쓸 수 있습니다", sp),
             ExprKind::NamedArg { .. } => self.error("이름 있는 인자는 호출에서만 쓸 수 있습니다", sp),
 
             ExprKind::Function(f) => self.function(f, dst, sp),
 
-            ExprKind::Spawn(inner) => self.spawn(inner, dst, sp),
+            ExprKind::Spawn(inner) => self.spawn(inner, dst, true, sp),
 
             ExprKind::Assign { target, value } => self.assign(target, value, Some(dst), sp),
             ExprKind::CompoundAssign { op, target, value } => self.compound(*op, target, value, Some(dst), sp),
@@ -1932,7 +1959,8 @@ impl Compiler {
         self.expr(e, dst, fresh);
     }
 
-    fn spawn(&mut self, inner: &Expr, dst: u16, sp: Span) {
+    /// used = 결과(Future)를 쓰는 자리인가.
+    fn spawn(&mut self, inner: &Expr, dst: u16, used: bool, sp: Span) {
         // spawn f(a, b): 호출 대상과 인자는 지금 계산하고, 호출만 새 작업에서
         if let ExprKind::Call { callee, args } = &inner.kind {
             let direct = match &callee.kind {
@@ -1945,7 +1973,7 @@ impl Compiler {
                 let base = self.alloc_n(args.len() + 1);
                 self.expr(callee, base, true);
                 self.args(args, base + 1, None);
-                self.emit(Op::Spawn { dst, base, argc: args.len() as u16 }, sp);
+                self.emit(Op::Spawn { dst, base, argc: args.len() as u16, used }, sp);
                 return;
             }
         }
@@ -1979,7 +2007,7 @@ impl Compiler {
             let p = self.resolve(n);
             self.load_place(p, base + 1 + i as u16, sp);
         }
-        self.emit(Op::Spawn { dst, base, argc: names.len() as u16 }, sp);
+        self.emit(Op::Spawn { dst, base, argc: names.len() as u16, used }, sp);
     }
 
     // ============================================================
@@ -2471,8 +2499,8 @@ impl Compiler {
 fn top_names(s: &Stmt) -> impl Iterator<Item = &str> {
     let names: Vec<&String> = match &s.kind {
         StmtKind::Let { name, .. } | StmtKind::TypeDecl { name, .. } => vec![name],
-        StmtKind::LetUnpack { names, rest, .. } => names.iter().chain(rest).collect(),
-        StmtKind::LetFields { fields, rest, .. } => fields.iter().map(|(_, n)| n).chain(rest).collect(),
+        StmtKind::LetUnpack { names, rest, .. } => names.iter().map(|n| &n.name).chain(rest).collect(),
+        StmtKind::LetFields { fields, rest, .. } => fields.iter().map(|p| &p.name).chain(rest).collect(),
         _ => Vec::new(),
     };
     names.into_iter().map(String::as_str)
@@ -2688,6 +2716,8 @@ pub struct CompileOutput {
     pub main_fn: Arc<CompiledFn>,
     pub global_count: u16,
     pub global_names: HashMap<String, u16>,
+    /// 타입을 적은 전역 변수들 (REPL이 다음 입력에 이어 준다)
+    pub global_types: HashMap<String, Type>,
 }
 
 pub fn compile(prog: &Program) -> Result<CompileOutput, Vec<CompileError>> {
@@ -2711,12 +2741,21 @@ pub fn compile_main(prog: &Program, script_path: &str) -> Result<CompileOutput, 
 }
 
 /// REPL용 증분 컴파일: 이전 입력들이 만든 전역(이름→슬롯)을 이어받아 같은 배치를 유지한다.
-/// 돌려주는 global_names에는 이어받은 것과 새로 선언된 전역이 모두 담긴다.
-pub fn compile_repl(prog: &Program, seed_globals: &HashMap<String, u16>) -> Result<CompileOutput, Vec<CompileError>> {
+/// 돌려주는 global_names·global_types에는 이어받은 것과 새로 선언된 전역이 모두 담긴다.
+pub fn compile_repl(
+    prog: &Program,
+    seed_globals: &HashMap<String, u16>,
+    seed_types: &HashMap<String, Type>,
+) -> Result<CompileOutput, Vec<CompileError>> {
     let mut c = Compiler::new();
     c.repl = true;
     c.globals = seed_globals.iter().map(|(n, s)| (n.clone(), *s as u32)).collect();
     c.global_vars = vec![true; seed_globals.len()];
+    // 다시 선언한 이름은 앞의 타입을 잊는다
+    let mut again = Vec::new();
+    prog.stmts.iter().for_each(|s| collect_top_names(s, &mut again));
+    c.global_types =
+        seed_types.iter().filter(|(n, _)| !again.contains(&n.as_str())).map(|(n, t)| (n.clone(), t.clone())).collect();
     c.run(prog)
 }
 
@@ -2738,6 +2777,7 @@ impl Compiler {
             main_fn,
             global_count: self.globals.len() as u16,
             global_names: self.globals.into_iter().map(|(n, s)| (n, s as u16)).collect(),
+            global_types: self.global_types,
         })
     }
 }

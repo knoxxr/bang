@@ -294,33 +294,84 @@ fn be64(b: &[u8]) -> u64 {
 }
 
 fn sha256(data: &[u8]) -> Vec<u8> {
-    let mut h: [u32; 8] =
-        [0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19];
+    let mut h = H256;
     blocks(data, 64, true, |b| {
-        let mut w = [0u32; 64];
-        for (i, c) in b.chunks_exact(4).enumerate() {
-            w[i] = be32(c);
+        let mut w = [0u32; 16];
+        for (x, c) in w.iter_mut().zip(b.chunks_exact(4)) {
+            *x = be32(c);
         }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let mut v = h;
-        for i in 0..64 {
-            let [a, b, c, d, e, f, g, hh] = v;
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ (!e & g);
-            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K256[i]).wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            v = [t1.wrapping_add(s0).wrapping_add(maj), a, b, c, d.wrapping_add(t1), e, f, g];
-        }
-        for (x, y) in h.iter_mut().zip(v) {
-            *x = x.wrapping_add(y);
-        }
+        block256(&mut h, &w);
     });
     h.iter().flat_map(|x| x.to_be_bytes()).collect()
+}
+
+const H256: [u32; 8] =
+    [0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19];
+
+/// SHA-256의 한 블록.
+fn block256(h: &mut [u32; 8], b: &[u32; 16]) {
+    let mut w = [0u32; 64];
+    w[..16].copy_from_slice(b);
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+    }
+    let mut v = *h;
+    for i in 0..64 {
+        let [a, b, c, d, e, f, g, hh] = v;
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ (!e & g);
+        let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K256[i]).wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        v = [t1.wrapping_add(s0).wrapping_add(maj), a, b, c, d.wrapping_add(t1), e, f, g];
+    }
+    for (x, y) in h.iter_mut().zip(v) {
+        *x = x.wrapping_add(y);
+    }
+}
+
+/// PBKDF2-HMAC-SHA256의 첫 32바이트 (RFC 8018). 일부러 느린 계산이라 `go_on`으로 가끔 물어 멈출 수 있게 한다.
+pub fn pbkdf2<E>(
+    password: &[u8],
+    salt: &[u8],
+    rounds: u32,
+    mut go_on: impl FnMut() -> Result<(), E>,
+) -> Result<[u8; 32], E> {
+    let mut key = if password.len() > 64 { sha256(password) } else { password.to_vec() };
+    key.resize(64, 0);
+    let words = |b: &[u8]| {
+        let mut w = [0u32; 16];
+        w.iter_mut().zip(b.chunks_exact(4)).for_each(|(x, c)| *x = be32(c));
+        w
+    };
+    // 키를 섞은 뒤의 상태는 늘 같다 — 한 번만 구해 둔다
+    let pad = |x: u8| {
+        let mut h = H256;
+        block256(&mut h, &words(&key.iter().map(|b| b ^ x).collect::<Vec<u8>>()));
+        h
+    };
+    let (inner, outer) = (pad(0x36), pad(0x5c));
+    let mut u = words(&Algo::Sha256.hmac(password, &[salt, &1u32.to_be_bytes()].concat()));
+    // 32바이트 글 뒤의 채움: 1비트와 길이(앞의 키 블록까지 96바이트)
+    (u[8], u[15]) = (0x8000_0000, 768);
+    let mut out = [0u32; 8];
+    out.copy_from_slice(&u[..8]);
+    for i in 1..rounds {
+        if i % 8192 == 0 {
+            go_on()?;
+        }
+        for start in [inner, outer] {
+            let mut h = start;
+            block256(&mut h, &u);
+            u[..8].copy_from_slice(&h);
+        }
+        out.iter_mut().zip(&u).for_each(|(x, y)| *x ^= y);
+    }
+    let mut bytes = [0; 32];
+    bytes.chunks_exact_mut(4).zip(out).for_each(|(b, x)| b.copy_from_slice(&x.to_be_bytes()));
+    Ok(bytes)
 }
 
 fn sha512(data: &[u8]) -> Vec<u8> {
@@ -449,6 +500,25 @@ mod tests {
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    #[test]
+    fn pbkdf2_known_answers() {
+        // Python hashlib.pbkdf2_hmac으로 만든 값
+        for (password, salt, rounds, want) in [
+            ("password", "salt", 1, "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"),
+            ("password", "salt", 2, "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"),
+            ("password", "salt", 4096, "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"),
+            (
+                &"x".repeat(70),
+                &"NaCl".repeat(20),
+                3,
+                "5c586cdcb5d2bf90749cb89a741bc0226a18576c221e8e4f9e5d65bc8261cc35",
+            ),
+        ] {
+            assert_eq!(hex(&pbkdf2::<()>(password.as_bytes(), salt.as_bytes(), rounds, || Ok(())).unwrap()), want);
+        }
+        assert_eq!(pbkdf2(b"a", b"b", 100_000, || Err(7)), Err(7));
     }
 
     #[test]

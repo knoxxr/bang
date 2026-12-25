@@ -19,6 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::ast::*;
+use crate::ast_walk::{walk, Node};
 use crate::lexer::token::{Span, Token, TokenKind};
 use crate::resolver::Arity;
 use crate::types::{self, nearest, Field, Record, Type, TypeDef, ANY, NIL};
@@ -441,20 +442,21 @@ fn leaves(stmts: &[Stmt]) -> bool {
     })
 }
 
-/// 이 반복 본문에 (안쪽 반복이 아닌) break가 있는가.
+/// 이 반복 본문에 (안쪽 반복이나 함수가 아닌) break가 있는가. 식 안의 `?? break`도 본다.
 fn breaks(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|s| match &s.kind {
-        StmtKind::Break => true,
-        StmtKind::If { then, else_, .. } => breaks(&then.stmts) || else_.as_ref().is_some_and(|b| breaks(&b.stmts)),
-        StmtKind::Block(b) | StmtKind::Parallel(b) => breaks(&b.stmts),
-        StmtKind::Try { body, catch, finally } => {
-            breaks(&body.stmts)
-                || catch.as_ref().is_some_and(|(_, b)| breaks(&b.stmts))
-                || finally.as_ref().is_some_and(|b| breaks(&b.stmts))
-        }
-        StmtKind::Expr(Expr { kind: ExprKind::Match { arms, .. }, .. }) => arms.iter().any(|a| breaks(&a.body.stmts)),
-        _ => false,
-    })
+    let mut found = false;
+    for s in stmts {
+        walk(Node::Stmt(s), &mut |n| match n {
+            Node::Stmt(Stmt { kind: StmtKind::While { .. } | StmtKind::For { .. }, .. })
+            | Node::Expr(Expr { kind: ExprKind::Function(_), .. }) => false,
+            Node::Stmt(Stmt { kind: StmtKind::Break, .. }) => {
+                found = true;
+                false
+            }
+            _ => !found,
+        });
+    }
+    found
 }
 
 /// 내장 함수가 리스트의 원소를 콜백에 넘기는 모양: 콜백 매개변수의 타입들.
@@ -476,6 +478,11 @@ fn from_first(name: &str, first: &Type, ret: &Type) -> Type {
     match (name, first.resolved()) {
         ("sort" | "sort_by" | "reverse" | "filter" | "unique" | "intersect" | "difference", Some(Type::ListOf(_)))
         | ("slice", Some(Type::ListOf(_) | Type::Prim(Prim::Str | Prim::Bytes))) => first.clone(),
+        // 글을 나누면 글, 바이트를 나누면 바이트
+        ("split", _) => match kind_of(first) {
+            Some(p @ (Prim::Str | Prim::Bytes)) => Type::ListOf(Arc::new(prim(p))),
+            _ => ret.clone(),
+        },
         _ => ret.clone(),
     }
 }
@@ -676,7 +683,7 @@ impl<'m> Checker<'m> {
 
     /// 지금 보이는 변수 name을 at에서 썼다.
     fn record_use(&mut self, name: &str, at: Span) {
-        if self.index.is_none() {
+        if self.index.is_none() || name.starts_with(['[', '{']) {
             return;
         }
         match self.lookup(name).cloned() {
@@ -690,7 +697,7 @@ impl<'m> Checker<'m> {
 
     /// 방금 정의한 이름의 자리도 기록한다.
     fn record_def(&mut self, name: &str) {
-        if self.index.is_some() {
+        if self.index.is_some() && !name.starts_with(['[', '{']) {
             if let Some(v) = self.lookup(name).cloned() {
                 self.push_use(name, v.at, None, &v, true);
             }
@@ -723,7 +730,8 @@ impl<'m> Checker<'m> {
     fn visible(&self) -> Vec<(String, Var)> {
         let mut out: Vec<(String, Var)> = Vec::new();
         for (n, v) in self.scopes.iter().rev().flatten() {
-            if n != PROBE && !out.iter().any(|(m, _)| m == n) {
+            // `[a, b]` 같은 분해의 자리에는 부를 이름이 없다
+            if !n.starts_with(['[', '{']) && n != PROBE && !out.iter().any(|(m, _)| m == n) {
                 out.push((n.clone(), v.clone()));
             }
         }
@@ -795,7 +803,10 @@ impl<'m> Checker<'m> {
                 ExprKind::Ident(n) => format!("모듈 '{n}'"),
                 _ => format!("모듈 '{}'", m.path),
             };
-            let hint = match nearest(name, m.exports.iter().map(|(n, _)| n.as_str())) {
+            // `_`로 시작하는 이름은 그 모듈의 속사정이라 권하지 않는다
+            let open =
+                m.exports.iter().map(|(n, _)| n.as_str()).filter(|n| name.starts_with('_') || !n.starts_with('_'));
+            let hint = match nearest(name, open) {
                 Some(n) => format!(" — '{n}'을(를) 쓰려던 것 아닌가요?"),
                 None => String::new(),
             };
@@ -861,34 +872,48 @@ impl<'m> Checker<'m> {
                     Some(Type::ListOf(t)) => (**t).clone(),
                     _ => ANY,
                 };
-                let types = names.iter().map(|n| (n, elem.clone())).chain(rest.iter().map(|n| (n, prim(Prim::List))));
-                self.define_each(types.collect(), stmt.span);
+                let mut types = Vec::new();
+                for n in names {
+                    let ty = match n.default.as_ref().map(|d| self.infer(d)) {
+                        Some(d) => types::union(vec![elem.clone(), widen(d)]),
+                        None => elem.clone(),
+                    };
+                    types.push((&n.name, ty));
+                }
+                types.extend(rest.iter().map(|n| (n, prim(Prim::List))));
+                self.define_each(types, stmt.span);
             }
             StmtKind::LetFields { fields, rest, value } => {
                 let t = self.infer(value);
                 let module = self.known(value);
                 let mut types = Vec::new();
                 let mut at = stmt.span;
-                for (k, n) in fields {
-                    let k = k.as_str();
+                for Pick { key, name, default } in fields {
+                    let k = key.as_str();
                     at = self.key_at(&k, at);
-                    let ft = match &module {
-                        Some(Known::Module(m)) => self.member(m, value, &k, at),
-                        _ => self.field(&t, &k, at),
+                    let default = default.as_ref().map(|d| self.infer(d));
+                    // 리터럴 맵에 없는 필드에 기본값을 적었으면 "없을 수 있다"고 쓴 것이다
+                    let absent = matches!(t.resolved(), Some(Type::Record(r)) if r.exact && r.field(&k).is_none());
+                    let ft = match (&module, default) {
+                        (Some(Known::Module(m)), None) => self.member(m, value, &k, at),
+                        (Some(Known::Module(_)), Some(_)) => ANY,
+                        (_, None) => self.field(&t, &k, at),
+                        (_, Some(d)) if absent => d,
+                        (_, Some(d)) => types::union(vec![self.field(&t, &k, at), widen(d)]),
                     };
                     at = self.after(&k, at);
-                    types.push((n, ft));
+                    types.push((name, ft));
                 }
                 types.extend(rest.iter().map(|n| (n, prim(Prim::Map))));
                 self.define_each(types, stmt.span);
-                for (k, n) in fields {
+                for Pick { key: k, name: n, .. } in fields {
                     if let (true, Some(v)) = (k.as_str() == *n, self.lookup(n).map(|v| v.at)) {
                         self.record_short(v);
                     }
                 }
                 // `let {json} = import("std/http")`: 꺼낸 이름도 그 함수다
                 if let Some(Known::Module(m)) = module {
-                    for (k, n) in fields {
+                    for Pick { key: k, name: n, .. } in fields {
                         let known = m.get(&k.as_str()).and_then(|v| v.known.clone());
                         let fixed = !self.assigned.contains(n);
                         if let Some(v) = self.scopes.last_mut().and_then(|s| s.get_mut(n)).filter(|_| fixed) {
@@ -918,13 +943,10 @@ impl<'m> Checker<'m> {
                 self.block(body);
             }
             StmtKind::For { vars, iter, body } => {
-                let elem = match (self.infer(iter).resolved(), vars.len()) {
-                    (Some(Type::ListOf(t)), 1) => (**t).clone(),
-                    (Some(Type::MapOf(k, _)), 1) => (**k).clone(),
-                    _ => ANY,
-                };
+                let t = self.infer(iter);
+                let types = self.loop_types(iter, &t, vars.len());
                 self.scoped(|c| {
-                    c.define_each(vars.iter().map(|v| (v, elem.clone())).collect(), stmt.span);
+                    c.define_each(vars.iter().zip(types).collect(), stmt.span);
                     c.stmts(&body.stmts);
                 });
             }
@@ -949,6 +971,41 @@ impl<'m> Checker<'m> {
                 }
                 finally.iter().for_each(|b| self.block(b));
             }
+        }
+    }
+
+    /// `for`가 변수 n개에 담는 값의 타입.
+    fn loop_types(&self, iter: &Expr, t: &Type, n: usize) -> Vec<Type> {
+        let elem = |t: &Type| match t.resolved() {
+            Some(Type::ListOf(t)) => (**t).clone(),
+            _ => ANY,
+        };
+        let out = match (t.resolved(), n) {
+            (Some(Type::ListOf(t)), 1) => vec![(**t).clone()],
+            (Some(Type::MapOf(k, _)), 1) => vec![(**k).clone()],
+            (Some(Type::MapOf(k, v)), 2) => vec![(**k).clone(), (**v).clone()],
+            // `for i, x in enumerate(xs)`: 짝의 타입은 따로 적을 수 없으므로 여기서 안다
+            (_, 2) => match &self.enumerated(iter) {
+                Some(items) => vec![prim(Prim::Int), elem(items)],
+                None => vec![elem(&elem(t)); 2],
+            },
+            (_, n) => vec![elem(&elem(t)); n],
+        };
+        out.into_iter().map(widen).collect()
+    }
+
+    /// `enumerate(xs)`·`xs.enumerate()`면 xs의 타입.
+    fn enumerated(&self, e: &Expr) -> Option<Type> {
+        let ExprKind::Call { callee, args } = &e.kind else { return None };
+        let items = match &callee.kind {
+            ExprKind::Ident(n) if n == "enumerate" && self.lookup(n).is_none() => args.first()?,
+            ExprKind::Field { target, name, .. } if name == "enumerate" => target,
+            _ => return None,
+        };
+        // 이미 검사한 식이므로 오류를 다시 적지 않게 변수일 때만 본다
+        match &items.kind {
+            ExprKind::Ident(n) => self.lookup(n).map(|v| v.ty.clone()),
+            _ => Some(ANY),
         }
     }
 
@@ -1349,7 +1406,13 @@ impl<'m> Checker<'m> {
                 } else {
                     (self.infer(left), self.infer(right))
                 };
+                // `x ?? return`: 오른쪽은 값을 내지 않으므로 여기를 지나면 x는 nil이 아니다
+                let r = if matches!(right.kind, ExprKind::Leave(_)) { l.clone() } else { r };
                 binary_type(*op, widen(l), widen(r))
+            }
+            ExprKind::Leave(s) => {
+                self.stmt(s);
+                ANY
             }
             ExprKind::Assign { target, value } => {
                 let got = self.infer(value);
@@ -1524,6 +1587,7 @@ fn binary_type(op: BinaryOp, l: Type, r: Type) -> Type {
                 }
                 _ => l.clone(),
             };
+            let r = if r.same(&l) { left.clone() } else { r };
             types::union(vec![left, r])
         }
         Add | Sub | Mul | Div | Mod => match (p(&l), p(&r)) {

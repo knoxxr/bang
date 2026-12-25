@@ -14,9 +14,11 @@
 // 열쇠는 ANTHROPIC_API_KEY(또는 ANTHROPIC_AUTH_TOKEN)에서 읽는다. 주소는 ANTHROPIC_BASE_URL로 바꾼다.
 
 let tool = import("std/tool")
-let kind_of = type
+let _kind_of = type
 
+// 따로 고르지 않았을 때 쓰는 모델
 let MODEL = "claude-opus-5-6"
+// anthropic-version 헤더
 let API_VERSION = "2026-10-21"
 
 // ── 연결 ──
@@ -56,7 +58,7 @@ fn _api_error(status, body, request_id) {
     let message = nil
     let code = nil
     try {
-        let e = (if kind_of(body) == "Map" { body } else { json_parse(body) }).error
+        let e = (if _kind_of(body) == "Map" { body } else { json_parse(body) }).error
         type_ = get(e, "type")
         message = get(e, "message")
         code = get(get(e, "details") ?? {}, "error_code")
@@ -173,7 +175,7 @@ fn send(
             }
         } catch e {
             failure = e
-            let kind = if kind_of(e) == "Map" { get(e, "kind") } else { nil }
+            let kind = if _kind_of(e) == "Map" { get(e, "kind") } else { nil }
             again = kind in ["io", "timeout"] or (kind == "api" and _temporary(e, {}))
         }
         if not again or i == retries or parser.shown() { throw failure }
@@ -229,7 +231,7 @@ fn _tool_block(t: map, eager: bool) {
 }
 
 fn _content_block(part) {
-    if kind_of(part) == "Str" { return {type: "text", text: part} }
+    if _kind_of(part) == "Str" { return {type: "text", text: part} }
     return {type: "image", source: {type: "base64", media_type: part.media_type, data: part.data}}
 }
 
@@ -246,7 +248,7 @@ fn _tool_result(call: map, tools: map, approve, broken: map) {
     }
     if not r.ok { return {...out, is_error: true, content: r.error} }
     let parts = tool.parts(r.value)
-    if len(parts) == 1 and kind_of(parts[0]) == "Str" { return {...out, content: parts[0]} }
+    if len(parts) == 1 and _kind_of(parts[0]) == "Str" { return {...out, content: parts[0]} }
     return {...out, content: parts.map(_content_block)}
 }
 
@@ -266,7 +268,7 @@ fn _history(content: list) {
 
 fn _add_usage(total: map, one: map) {
     for k, v in one {
-        if kind_of(v) == "Int" { total[k] = get(total, k, 0) + v }
+        if _kind_of(v) == "Int" { total[k] = get(total, k, 0) + v }
     }
     return total
 }
@@ -300,8 +302,8 @@ fn run(
     timeout_ms: int = 120000,
     retries: int = 2,
 ) {
-    let server_tools = tools.filter(t => kind_of(t) == "Map" and not has(t, "call"))
-    let own = tool.all(tools.filter(t => kind_of(t) != "Map" or has(t, "call")))
+    let server_tools = tools.filter(t => _kind_of(t) == "Map" and not has(t, "call"))
+    let own = tool.all(tools.filter(t => _kind_of(t) != "Map" or has(t, "call")))
     let by_name = {}
     for t in own { by_name[t.name] = t }
 
@@ -375,8 +377,8 @@ fn run(
 
 // 질문은 글이거나, 글과 file(...)을 섞은 리스트
 fn _question(prompt) {
-    let blocks = if kind_of(prompt) == "Str" { prompt } else {
-        prompt.map(p => if kind_of(p) == "Str" { {type: "text", text: p} } else { p })
+    let blocks = if _kind_of(prompt) == "Str" { prompt } else {
+        prompt.map(p => if _kind_of(p) == "Str" { {type: "text", text: p} } else { p })
     }
     return {role: "user", content: blocks}
 }

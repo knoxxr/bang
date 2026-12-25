@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
+use crate::deadlock::On;
 use crate::lexer::token::Span;
 use crate::task::{self, Poke, Signal};
 use crate::value::VmValue;
@@ -67,6 +68,8 @@ pub mod kind {
     pub const TIMEOUT: &str = "timeout";
     /// 작업이 취소됨 (Phase 69)
     pub const CANCELLED: &str = "cancelled";
+    /// 모든 작업이 서로를 기다려 더 나아갈 수 없음 (Phase 75)
+    pub const DEADLOCK: &str = "deadlock";
     /// 그 밖의 런타임 에러
     pub const ERROR: &str = "error";
 
@@ -87,6 +90,7 @@ pub mod kind {
         LIMIT,
         TIMEOUT,
         CANCELLED,
+        DEADLOCK,
     ];
 }
 
@@ -188,21 +192,24 @@ impl BangChannel {
 
     /// 보내기. 용량이 정해진 채널이 가득 차면 자리가 날 때까지 기다린다.
     pub fn send(self: &Arc<Self>, value: VmValue) -> Result<(), RuntimeError> {
+        // 잠금(g)보다 먼저 선언해 나중에 버려지게 한다 — 기다림을 푸는 일은 채널의 잠금 밖에서
+        let mut waiting = None;
         let mut g = self.lock();
         if let Some(f) = self.sink.as_ref().filter(|_| !g.closed) {
             drop(g);
             return f(value);
         }
-        if let Some(cap) = self.capacity {
-            if g.queue.len() >= cap && !g.closed {
-                drop(g);
-                let _w = task::waiting_on(self.clone());
-                g = self.lock();
-                while g.queue.len() >= cap && !g.closed {
-                    task::check_cancel()?;
-                    g = self.writable.wait(g).unwrap_or_else(|p| p.into_inner());
-                }
+        if self.is_full(&g) {
+            drop(g);
+            let me = self.clone();
+            let w = task::waiting_on_tasks(On::Send, self.clone(), true, move || !me.is_full(&me.lock()));
+            g = self.lock();
+            let w = waiting.insert(w);
+            while self.is_full(&g) {
+                w.check()?;
+                g = self.writable.wait(g).unwrap_or_else(|p| p.into_inner());
             }
+            w.wake();
         }
         if g.closed {
             return Err(RuntimeError::no_span("채널이 닫혔습니다"));
@@ -216,8 +223,28 @@ impl BangChannel {
         Ok(())
     }
 
+    /// 보내면 기다려야 하는가.
+    fn is_full(&self, g: &ChannelState) -> bool {
+        !g.closed && self.capacity.is_some_and(|cap| g.queue.len() >= cap)
+    }
+
     /// 값이 올 때까지 기다려 받는다. 닫히고 비었으면 None.
     pub fn recv(self: &Arc<Self>) -> Result<Option<VmValue>, RuntimeError> {
+        self.recv_as(|| {
+            let me = self.clone();
+            task::waiting_on_tasks(On::Recv, self.clone(), true, move || {
+                let g = me.lock();
+                g.closed || !g.queue.is_empty()
+            })
+        })
+    }
+
+    /// 런타임 안에서만 쓰는 채널에서 받는다 — 보내는 쪽이 bang 작업이 아니라 바깥 세상이다.
+    pub fn recv_inner(self: &Arc<Self>) -> Result<Option<VmValue>, RuntimeError> {
+        self.recv_as(|| task::waiting_on(self.clone()))
+    }
+
+    fn recv_as(&self, wait: impl FnOnce() -> task::WaitGuard) -> Result<Option<VmValue>, RuntimeError> {
         if self.sink.is_some() {
             return Err(RuntimeError::no_span("보내기만 할 수 있는 채널"));
         }
@@ -226,18 +253,17 @@ impl BangChannel {
             TryRecv::Closed => return Ok(None),
             TryRecv::Empty => {}
         }
-        let _w = task::waiting_on(self.clone());
+        let w = wait();
         let mut g = self.lock();
         loop {
-            if let Some(v) = g.queue.pop_front() {
+            if !g.queue.is_empty() || g.closed {
+                w.wake();
+                let v = g.queue.pop_front();
                 drop(g);
                 self.writable.notify_one();
-                return Ok(Some(v));
+                return Ok(v);
             }
-            if g.closed {
-                return Ok(None);
-            }
-            task::check_cancel()?;
+            w.check()?;
             g = self.readable.wait(g).unwrap_or_else(|p| p.into_inner());
         }
     }

@@ -1,0 +1,21 @@
+// 링크가 살아 있는지 확인한다.
+
+// 주소 하나의 HTTP 상태. 연결되지 않으면 0.
+fn check(url: str, timeout_ms = 5000) -> int {
+    try {
+        return http_request("HEAD", url, nil, {}, {timeout_ms}).status
+    } catch e {
+        if e.kind in ["io", "timeout"] { return 0 }
+        throw e
+    }
+}
+
+// 여러 링크를 동시에(최대 workers개씩) 확인한다. 하나 끝날 때마다 done(링크, 상태)를 부른다.
+fn check_all(links: list, done: fn, workers = 16) {
+    let results = channel()
+    spawn fn() {
+        parallel_map(links, link => send(results, {link, status: check(link.url)}), workers)
+        close(results)
+    }()
+    for {link, status} in results { done(link, status) }
+}

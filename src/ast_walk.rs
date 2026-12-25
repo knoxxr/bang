@@ -45,9 +45,12 @@ pub fn children<'a>(n: Node<'a>, f: &mut dyn FnMut(Node<'a>)) {
                 ty.iter().for_each(|t| f(Node::Type(t)));
                 f(Node::Expr(value));
             }
-            StmtKind::LetUnpack { value, .. } => f(Node::Expr(value)),
+            StmtKind::LetUnpack { names, value, .. } => {
+                f(Node::Expr(value));
+                names.iter().filter_map(|n| n.default.as_ref()).for_each(|e| f(Node::Expr(e)));
+            }
             StmtKind::LetFields { fields, value, .. } => {
-                fields.iter().for_each(|(k, _)| key(k, f));
+                fields.iter().filter_map(|p| p.default.as_ref()).for_each(|e| f(Node::Expr(e)));
                 f(Node::Expr(value));
             }
             StmtKind::TypeDecl { ty, .. } => f(Node::Type(ty)),
@@ -93,6 +96,7 @@ pub fn children<'a>(n: Node<'a>, f: &mut dyn FnMut(Node<'a>)) {
             }),
             ExprKind::Unary { expr, .. } | ExprKind::Spawn(expr) | ExprKind::Spread(expr) => f(Node::Expr(expr)),
             ExprKind::NamedArg { value, .. } => f(Node::Expr(value)),
+            ExprKind::Leave(s) => f(Node::Stmt(s)),
             ExprKind::Match { subject, arms } => {
                 f(Node::Expr(subject));
                 for a in arms {

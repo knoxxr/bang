@@ -717,7 +717,7 @@ try {
 
     #[test]
     fn interrupt_runs_finally_and_wakes_input() {
-        for wait in ["input()", "sleep(20000)", "recv(channel())", "while true { }"] {
+        for wait in ["input()", "sleep(20000)", "spawn sleep(20000); recv(channel())", "while true { }"] {
             let src = format!("print(\"ready\")\ntry {{ {wait} }} finally {{ print(\"정리\") }}");
             let mut cmd = bang(&src);
             let mut s = Running::start(cmd.stdin(Stdio::piped()));
@@ -733,4 +733,97 @@ try {
             assert_eq!(rest, "정리\n", "{wait}");
         }
     }
+}
+
+#[test]
+fn queries_and_forms_become_typed_values() {
+    let out = ok(r#"let http = import("std/http")
+type Search = {q?: str, page?: int, tag?: list[str], exact: bool, min: float?}
+type Upload = {title: str, n: int?, tags: list[int], photo: {name: str, type: str, data: bytes}}
+let app = http.router({
+    "GET /s": req => http.json(http.query(req, Search)),
+    "POST /f": req => http.json(http.form(req)),
+    "POST /up": fn(req) {
+        let {title, n, tags, photo} = http.form(req, Upload)
+        return http.json([title, n, tags, photo.name, photo.type, photo.data.bytes_to_hex()])
+    },
+})
+let B = "--XX\r\nContent-Disposition: form-data; name="
+let CLOSE = "\r\n--XX--\r\n"
+let MULTI = {"Content-Type": "multipart/form-data; boundary=\"XX\""}
+fn item(name, value) { return f"{B}\"{name}\"\r\n\r\n{value}\r\n" }
+http.with_server(app, fn(url) {
+    fn show(r) { print(r.status, r.body) }
+    show(http_get(url + "/s?q=a%20b+c&page=2&tag=x&tag=y&exact=on&min=1.5"))
+    show(http_get(url + "/s"))
+    show(http_get(url + "/s?page=two"))
+    show(http_get(url + "/s?pages=2"))
+    show(http_post(url + "/f", "a=1&b=%ED%95%9C+%2B&a=3&c", {"Content-Type": "application/x-www-form-urlencoded"}))
+    show(http_post(url + "/f", ""))
+    let photo = f"{B}\"photo\"; filename=\"가.png\"\r\nContent-Type: image/png\r\n\r\n"
+    let head = item("title", "제목") + item("n", "") + item("tags", "1") + item("tags", "2") + photo
+    show(http_post(url + "/up", bytes_from_str(head) + bytes_from_hex("00ff0d0a10") + bytes_from_str(CLOSE), MULTI))
+    show(http_post(url + "/up", item("title", "제목") + "--XX--", MULTI))
+    show(http_post(url + "/f", B + "\"a\"" + CLOSE, MULTI))
+    show(http_post(url + "/f", "zz", MULTI))
+})"#);
+    let want = r#"200 {"q":"a b c","page":2,"tag":["x","y"],"exact":true,"min":1.5}
+200 {"exact":false,"min":null}
+400 {"error":"page: 수가 아님 (two)"}
+200 {"exact":false,"min":null}
+200 {"a":"3","b":"한 +","c":""}
+200 {}
+200 ["제목",null,[1,2],"가.png","image/png","00ff0d0a10"]
+400 {"error":"타입 불일치: 필드 'photo'({name: str, type: str, data: bytes}) 없음 (Upload)"}
+400 {"error":"multipart 본문을 읽을 수 없음"}
+200 {}
+"#;
+    assert_eq!(out, want);
+}
+
+#[test]
+fn signed_values() {
+    let out = ok(r#"let http = import("std/http")
+let KEY = "비밀".repeat(8)
+let t = http.sign({user: 7}, KEY, max_age = 60)
+print(http.unsign(t, KEY), http.unsign(t, KEY + "x"), http.unsign(nil, KEY), http.unsign("", KEY), http.unsign("a.b.c", KEY))
+print(http.unsign(t[1:], KEY), http.unsign(t + "A", KEY), http.unsign(http.sign(1, KEY, max_age = 0), KEY))
+print(http.unsign(http.sign("가;\"", KEY), KEY), http.cookie("s", t).starts_with("s="))
+try { http.sign(1, "짧다") } catch e { print(e.kind) }"#);
+    assert_eq!(out, "{user: 7} nil nil nil nil\nnil nil nil\n가;\" true\nargument\n");
+}
+
+#[test]
+fn tools_can_stop_with_a_message() {
+    let src = "let cli = import(\"std/cli\")\nfn go(code = 1) { cli.fail(\"안 됩니다\", code) }\ncli.run(go)";
+    for (args, code) in [(&[][..], 1), (&["--code", "3"], 3)] {
+        let o = bang(src).args(args).output().unwrap();
+        assert_eq!((o.status.code(), &*text(&o.stdout), &*text(&o.stderr)), (Some(code), "", "오류: 안 됩니다\n"));
+    }
+}
+
+/// 여러 파일로 된 예제 프로젝트: 검사, 자체 테스트, 명령줄에서 쓰기
+#[test]
+#[cfg(feature = "sqlite")]
+fn links_project_works() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/links");
+    let run = |args: &[&str]| {
+        let work = dir();
+        let o = Command::new(env!("CARGO_BIN_EXE_bang")).args(args).current_dir(work).output().unwrap();
+        (o.status.code().unwrap(), text(&o.stdout), text(&o.stderr))
+    };
+    let (code, out, err) = run(&["check", root]);
+    assert_eq!((code, &*err), (0, ""), "{out}");
+    let (code, out, _) = run(&["test", root]);
+    assert!(code == 0 && out.contains("9개 통과, 0개 실패"), "{out}");
+    let main = &format!("{root}/main.bang");
+    let db = dir().join("links.db");
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_bang")).arg(main).args(args).env("LINKS_DB", &db).output().unwrap();
+        (o.status.code().unwrap(), text(&o.stdout), text(&o.stderr))
+    };
+    assert_eq!(run(&["add", "https://a.example/", "--tag", "읽기"]).1, "1번으로 저장: a.example\n");
+    assert_eq!(run(&["list", "--tag", "읽기"]).1, "   1  a.example  https://a.example/  #읽기\n");
+    let (code, _, err) = run(&["add", "ftp://x"]);
+    assert_eq!((code, &*err), (1, "오류: http 주소가 아닙니다: ftp://x\n"));
 }

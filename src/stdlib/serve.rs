@@ -77,6 +77,8 @@ pub(crate) fn b_http_serve(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Resul
         let at = listener.local_addr().map_err(fail)?;
         vm.call_value(f, [VmValue::str(at.to_string())], span)?;
     }
+    // 응답이 잘못됐을 때 가리킬 곳은 http_serve를 부른 줄이다
+    let here = vm.current_file();
     let (handler, output, timeout) = (handler.clone(), vm.output.clone(), o.timeout);
     let run = move |ctl: Arc<TaskCtl>, req: &Request, out: &mut Responder| {
         let _timer = timeout.map(|d| {
@@ -88,7 +90,11 @@ pub(crate) fn b_http_serve(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Resul
         let (f, states) = isolate_closure(&handler);
         let r = Vm::task(output.clone(), f.globals.clone(), ctl, |vm| {
             let v = vm.call_value(&VmValue::Closure(f), [request_value(req)?], span)?;
-            respond(vm, req, out, auto_resolve(v, span)?, span)
+            let v = auto_resolve(v, span)?;
+            respond(vm, req, out, v, span).map_err(|mut e| {
+                e.file = e.file.or_else(|| here.clone().filter(|_| e.span == span));
+                e
+            })
         });
         crate::cycles::collect(states);
         if let Err(e) = r {
@@ -163,7 +169,7 @@ fn respond(vm: &mut Vm, req: &Request, out: &mut Responder, v: VmValue, span: Sp
                     (key, _) => {
                         return Err(bad(format!(
                             "처리기가 돌려준 맵에 모르는 키 '{key}' (가능: status, headers, body, file) — \
-                             맵을 JSON으로 보내려면 {{body: 맵}}"
+                             맵을 JSON으로 보내려면 http.json(맵) 또는 {{body: 맵}}"
                         )))
                     }
                 }

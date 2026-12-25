@@ -30,7 +30,7 @@ const GOLDEN: &[(usize, &str, u8, u8)] = &[
     (17, "range", 1, 3),
     (18, "assert", 1, 2),
     (19, "exit", 0, 1),
-    (20, "split", 1, 2),
+    (20, "split", 1, 3),
     (21, "join", 2, 2),
     (22, "trim", 1, 1),
     (23, "trim_start", 1, 1),
@@ -181,6 +181,8 @@ const GOLDEN: &[(usize, &str, u8, u8)] = &[
     (168, "capture", 1, 1),
     (169, "is_main", 0, 0),
     (170, "asset", 1, 1),
+    (171, "password_hash", 1, 2),
+    (172, "password_verify", 2, 2),
 ];
 
 #[test]

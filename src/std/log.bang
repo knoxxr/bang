@@ -7,6 +7,7 @@
 //
 // 환경 변수: LOG_LEVEL = debug | info(기본) | warn | error | off, LOG_FORMAT = text(기본) | json
 
+// 수준과 그 순서
 let LEVELS = {debug: 0, info: 1, warn: 2, error: 3, off: 4}
 
 // 권한 모드에서 환경 변수를 읽지 못하면 기본값을 쓴다.
@@ -18,8 +19,8 @@ fn _setting(name, default) {
     }
 }
 
-let threshold = get(LEVELS, _setting("LOG_LEVEL", "info").lower(), 1)
-let as_json = _setting("LOG_FORMAT", "text").lower() == "json"
+let _threshold = get(LEVELS, _setting("LOG_LEVEL", "info").lower(), 1)
+let _as_json = _setting("LOG_FORMAT", "text").lower() == "json"
 
 // JSON으로 바꿀 수 없는 값(함수 등)은 글로 바꾼다 — 기록하다가 프로그램이 멈추지 않게.
 fn _plain(v) {
@@ -32,10 +33,10 @@ fn _plain(v) {
 }
 
 fn _write(level, message, fields) {
-    if LEVELS[level] < threshold { return nil }
+    if LEVELS[level] < _threshold { return nil }
     let now = now_ms()
     let ms = format(".{:03}Z", now % 1000)
-    if as_json {
+    if _as_json {
         let line = {time: format_time(now, "%Y-%m-%dT%H:%M:%S") + ms, level: level, message: str(message)}
         for k, v in fields { line[k] = _plain(v) }
         print_err(json_stringify(line))
@@ -60,7 +61,11 @@ fn with(fields: map) {
     }
 }
 
+// 개발할 때만 볼 것. LOG_LEVEL=debug일 때 쓴다.
 fn debug(message, fields: map = {}) { _write("debug", message, fields) }
+// 평소에 남길 일
 fn info(message, fields: map = {}) { _write("info", message, fields) }
+// 아직 되지만 살펴볼 일
 fn warn(message, fields: map = {}) { _write("warn", message, fields) }
+// 실패한 일
 fn error(message, fields: map = {}) { _write("error", message, fields) }

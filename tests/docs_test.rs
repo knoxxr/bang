@@ -129,3 +129,17 @@ fn vscode_grammar_lists_every_builtin() {
         names.len()
     );
 }
+
+/// 매뉴얼이 "이 판 기준"이라고 적은 번호가 낡지 않게.
+#[test]
+fn manual_names_this_version() {
+    let v = env!("CARGO_PKG_VERSION");
+    for (page, text) in [
+        ("wiki/Home.md", format!("**v{v}**")),
+        ("wiki/_Footer.md", format!("bang v{v} ")),
+        ("wiki/설치와-첫-실행.md", format!("bang {v}\n")),
+        ("wiki/설치와-첫-실행.md", format!("REPL v{v} ")),
+    ] {
+        assert!(read(page).contains(&text), "{page}에 '{text}'가 없음 — 판 번호를 올렸으면 매뉴얼도 고칠 것");
+    }
+}

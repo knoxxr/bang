@@ -88,7 +88,21 @@ pub fn var_text(name: &str, v: &Var) -> (String, String) {
     }
 }
 
+/// `let` 바로 위의 주석 — 함수와 타입의 설명은 구문 트리에 있지만 값의 설명은 소스에서 읽는다.
+pub fn let_text(source: &str, v: &Var) -> String {
+    let above = v.at.line.saturating_sub(1);
+    let lines: Vec<&str> = source.lines().take(above + 1).map(str::trim).collect();
+    if v.role != Role::Var || !lines.get(above).is_some_and(|l| l.starts_with("let ")) {
+        return String::new();
+    }
+    let comments = lines[..above].iter().rev().map_while(|l| l.strip_prefix("//"));
+    let mut text: Vec<&str> = comments.map(|l| l.strip_prefix(' ').unwrap_or(l)).collect();
+    text.reverse();
+    text.join("\n").trim().to_string()
+}
+
 fn module_text(m: &Module, title: &str) -> String {
+    let source = crate::module::source_of(&m.path);
     let mut out = format!("{title}\n");
     if let Some(d) = &m.doc {
         out.push_str(&format!("\n{d}\n"));
@@ -96,7 +110,10 @@ fn module_text(m: &Module, title: &str) -> String {
     let shown = m.exports.iter().filter(|(n, v)| !n.starts_with('_') && !matches!(v.known, Some(Known::Module(_))));
     let (mut named, mut bare) = (Vec::new(), Vec::new());
     for (n, v) in shown {
-        let (head, text) = var_text(n, v);
+        let (head, mut text) = var_text(n, v);
+        if text.is_empty() {
+            text = let_text(&source, v);
+        }
         if text.is_empty() && v.role != Role::Type {
             bare.push(head);
         } else {
@@ -139,7 +156,10 @@ fn member_text(m: &Module, name: &str) -> Result<String, String> {
         let hint = near.map_or(String::new(), |n| format!(" — '{n}'을(를) 쓰려던 것 아닌가요?"));
         return Err(format!("'{}'에 '{name}'이(가) 없음{hint}", m.path));
     };
-    let (head, text) = var_text(name, v);
+    let (head, mut text) = var_text(name, v);
+    if text.is_empty() {
+        text = let_text(&crate::module::source_of(&m.path), v);
+    }
     Ok(format!("{head}\n{}", indent(&text, "    ")))
 }
 

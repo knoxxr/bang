@@ -467,6 +467,14 @@ pub enum Op {
         base: u16,
         n: u16,
     },
+    /// 앞의 min개는 꼭 있어야 하고, n개까지 모자란 자리는 비워 둔다 (기본값이 채운다). rest면 나머지 리스트 → R[base+n]
+    UnpackSome {
+        src: u16,
+        base: u16,
+        n: u16,
+        min: u16,
+        rest: bool,
+    },
     /// 앞의 n개 → R[base..base+n], 나머지 리스트 → R[base+n]
     UnpackRest {
         src: u16,
@@ -534,10 +542,12 @@ pub enum Op {
     },
 
     // ── 동시성·예외 ──
+    /// used가 아니면 결과를 버리는 문장 — 실패를 부모에게 바로 알린다
     Spawn {
         dst: u16,
         base: u16,
         argc: u16,
+        used: bool,
     },
     ParEnter,
     ParExit,
