@@ -1,6 +1,6 @@
 [package]
 name = "bang"
-version = "0.54.0"
+version = "0.55.0"
 edition = "2021"
 description = "Bang 프로그래밍 언어 컴파일러/런타임"
 license = "MIT"
@@ -22,6 +22,9 @@ path = "src/lib.rs"
 # 논블로킹 I/O 리액터(epoll/kqueue/IOCP 크로스플랫폼 래퍼). C10K급 동시연결의 토대.
 # 이유: epoll/kqueue/IOCP를 직접 unsafe로 다루는 대신 검증된 얇은 래퍼 사용(의존성 1개).
 polling = "3"
+# Phase 70: 내장 데이터베이스 (db_* 빌트인, 기본 켜짐). SQLite는 C 소스를 함께 컴파일해 정적으로 넣는다 —
+# 따로 설치할 것도, 띄울 서버도 없이 단일 바이너리로 배포된다. 직접 만들 수 있는 규모가 아니다 (헌법 5조의 예외).
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks"], optional = true }
 # Phase 43: http_get의 https 지원 (기본 켜짐, `--no-default-features`로 끄면 자급 코어만 남음).
 # 이유: TLS 직접 구현은 범위 밖. native-tls는 Linux에서 시스템 OpenSSL에 동적 링크되어
 # 단일 바이너리 배포가 깨지고 OS마다 TLS 동작이 달라진다. rustls+ring은 순수 정적 링크·
@@ -31,8 +34,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = { version = "1", optional = true }
 
 [features]
-default = ["https"]
+default = ["https", "sqlite"]
 https = ["dep:rustls", "dep:webpki-roots"]
+sqlite = ["dep:rusqlite"]
 
 # The profile that 'dist' will build with
 [profile.dist]

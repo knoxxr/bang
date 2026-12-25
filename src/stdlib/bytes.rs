@@ -37,7 +37,6 @@ pub(crate) fn b_bytes_to_hex(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Re
 pub(crate) fn hex_decode(s: &str, span: Span) -> Result<Vec<u8>, RuntimeError> {
     let digits = s.as_bytes();
     if digits.len() % 2 == 1 {
-        // (is_multiple_of는 Rust 1.87+ — GUIDE의 1.82 지원 유지)
         return Err(RuntimeError::new(format!("bytes_from_hex(): 16진수 자릿수가 홀수 ({}자)", digits.len()), span));
     }
     let nib = |c: u8, pos: usize| -> Result<u8, RuntimeError> {

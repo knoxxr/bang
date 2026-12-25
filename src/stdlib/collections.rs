@@ -292,6 +292,22 @@ pub(crate) fn b_merge(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
     Ok(VmValue::Map(a))
 }
 
+/// 155: omit(맵, 키...) → 그 키들을 뺀 새 맵 (없는 키는 무시)
+pub(crate) fn b_omit(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
+    let mut it = args.into_iter();
+    let mut map = match it.next() {
+        Some(VmValue::Map(m)) => m,
+        other => return Err(wrong("omit", "Map", &other.unwrap_or_default(), span)),
+    };
+    for k in it {
+        let k = to_key(&k).map_err(|e| RuntimeError { span, ..e })?;
+        if map.contains(&k) {
+            Arc::make_mut(&mut map).remove_key(&k);
+        }
+    }
+    Ok(VmValue::Map(map))
+}
+
 /// 63: index_of(list, x) → 첫 인덱스 또는 -1
 pub(crate) fn b_index_of(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
     let i = list_ref("index_of", &args[0], span)?.iter().position(|e| vm_eq(e, &args[1]));

@@ -156,6 +156,8 @@ pub(crate) fn vm_eq(l: &VmValue, r: &VmValue) -> bool {
         (VmValue::Future(a), VmValue::Future(b)) => Arc::ptr_eq(a, b),
         (VmValue::TcpListener(a), VmValue::TcpListener(b)) => Arc::ptr_eq(a, b),
         (VmValue::TcpConn(a), VmValue::TcpConn(b)) => Arc::ptr_eq(a, b),
+        #[cfg(feature = "sqlite")]
+        (VmValue::Db(a), VmValue::Db(b)) => Arc::ptr_eq(a, b),
         (VmValue::Type(a), VmValue::Type(b)) => Arc::ptr_eq(a, b),
         _ => false,
     }

@@ -598,12 +598,13 @@ impl BodyDecoder {
 }
 
 /// 본문 바이트를 줄로 나눠 콜백에 넘긴다 (줄 끝 \r 제거). 콜백이 false를 돌려주면 그만 받는다.
-struct LineSplitter {
+#[derive(Default)]
+pub(crate) struct LineSplitter {
     pending: Vec<u8>,
 }
 
 impl LineSplitter {
-    fn feed(
+    pub(crate) fn feed(
         &mut self,
         bytes: &[u8],
         sink: &mut dyn FnMut(String) -> Result<bool, RuntimeError>,
@@ -622,7 +623,10 @@ impl LineSplitter {
         Ok(true)
     }
 
-    fn flush(&mut self, sink: &mut dyn FnMut(String) -> Result<bool, RuntimeError>) -> Result<(), RuntimeError> {
+    pub(crate) fn flush(
+        &mut self,
+        sink: &mut dyn FnMut(String) -> Result<bool, RuntimeError>,
+    ) -> Result<(), RuntimeError> {
         if !self.pending.is_empty() {
             let line = std::mem::take(&mut self.pending);
             sink(String::from_utf8_lossy(&line).into_owned())?;
@@ -778,7 +782,7 @@ pub(crate) fn http_request(
     // 2xx이고 콜백이 있으면 줄 단위로 넘긴다. 그 밖(에러 응답 등)은 body에 모아 돌려준다.
     let mut sink = if (200..300).contains(&status) { line_sink } else { None };
     let streaming = sink.is_some();
-    let mut splitter = LineSplitter { pending: Vec::new() };
+    let mut splitter = LineSplitter::default();
     let mut body_buf: Vec<u8> = Vec::new();
     let mut piece: Vec<u8> = Vec::new();
     let mut stopped = false;

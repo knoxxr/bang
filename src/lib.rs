@@ -6,9 +6,13 @@ pub mod codegen;
 pub mod compiler;
 pub mod conn;
 pub mod cycles;
+#[cfg(feature = "sqlite")]
+pub mod db;
 pub mod diagnostics;
+pub mod digest;
 pub mod fmt;
 pub mod future;
+pub mod glob;
 pub mod isolate;
 pub mod lexer;
 pub mod limits;

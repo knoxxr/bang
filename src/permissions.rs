@@ -208,6 +208,17 @@ fn str_at(args: &[VmValue], i: usize) -> Option<&str> {
     }
 }
 
+/// 이 경로를 읽어도 되는가 — 부르는 동안 읽을 곳이 정해지는 함수(glob)가 직접 확인한다.
+pub fn may_read(name: &str, path: &Path) -> Result<(), String> {
+    match ACTIVE.get() {
+        Some(p) if !path_allowed(&p.read, &p.read_roots, &path.to_string_lossy()) => {
+            let t = path.display();
+            Err(format!("권한 없음: {name}()의 read '{t}' — 허용하려면 --allow-read={t} (또는 상위 디렉터리)"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// 빌트인 호출 전에 권한을 확인한다. 권한 모드가 아니면 항상 통과.
 /// 인자 타입이 틀린 호출은 여기서 막지 않는다 — 빌트인이 argument 에러를 낸다(그때는 아무 일도 일어나지 않음).
 pub fn check(name: &str, args: &[VmValue]) -> Result<(), String> {
@@ -246,9 +257,24 @@ pub fn check(name: &str, args: &[VmValue]) -> Result<(), String> {
         }
     };
     match name {
-        "read_file" | "file_read_bytes" | "file_exists" | "is_dir" | "list_dir" | "file_size" => read(str_at(args, 0)),
+        "read_file" | "file_read_bytes" | "file_exists" | "is_dir" | "list_dir" | "file_size" | "file_each_line"
+        | "file_info" => read(str_at(args, 0)),
         "tcp_send_file" => read(str_at(args, 1)),
-        "write_file" | "file_append" | "dir_create" | "file_remove" => write(str_at(args, 0)),
+        "write_file" | "file_append" | "dir_create" | "file_remove" | "dir_remove" => write(str_at(args, 0)),
+        "file_copy" => {
+            read(str_at(args, 0))?;
+            write(str_at(args, 1))
+        }
+        "temp_dir" => write(std::env::temp_dir().to_str()),
+        "db_open" => {
+            let path = str_at(args, 0).filter(|p| *p != ":memory:");
+            read(path)?;
+            // 옵션이 잘못됐으면 빌트인이 에러를 낸다 — 아무 파일도 열지 않는다
+            if crate::stdlib::db::readonly_option(args.get(1)) == Ok(false) {
+                write(path)?;
+            }
+            Ok(())
+        }
         "file_move" => {
             write(str_at(args, 0))?;
             write(str_at(args, 1))

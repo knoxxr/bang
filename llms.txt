@@ -151,7 +151,7 @@ cancel(f)                                   // Future 취소 (is_done(f)로 확�
 - 취소·시한은 안에서 catch로 잡히지 않는다(finally는 실행됨). `timeout(...)`을 부른 쪽에서 잡는다.
 - `print`만 Future를 깊게 해소해 표시한다.
 
-## 내장 함수 (142개)
+## 내장 함수 (167개)
 
 기본: `print(...)` `str(x)` `int(x[, 진법])` `float(x)` `bool(x)` `len(x)` `type(x)`
 `assert(cond[,msg])` `assert_eq(actual, expected)` `exit([code])` `input()`→str, EOF면 nil `print_err(...)` `args()`→[스크립트, 인자...] `range([s,]e[,step])`
@@ -163,7 +163,7 @@ cancel(f)                                   // Future 취소 (is_done(f)로 확�
 `zip(a,b)` `sum(l)` `unique(l)` `slice(seq,s[,e])` `index_of(l,x)` (포함 검사는 `x in xs`)
 `union(a,b)` `intersect(a,b)` `difference(a,b)`
 
-맵: `keys(m)` `values(m)` `has(m,k)` `get(m,k[,default])` `merge(m1,m2)`
+맵: `keys(m)` `values(m)` `has(m,k)` `get(m,k[,default])` `merge(m1,m2)` `omit(m,k,...)`→키를 뺀 새 맵
 
 문자열: `split(s[,sep])`(sep 생략 = 공백 덩어리) `join(l,sep)` `trim(s)` `trim_start(s)` `trim_end(s)`
 `replace(s,from,to)` `starts_with(s,p)` `ends_with(s,p)` `upper(s)` `lower(s)`
@@ -176,23 +176,34 @@ cancel(f)                                   // Future 취소 (is_done(f)로 확�
 동시성: `channel()` `channel(n)`(n개까지만 쌓임, 가득 차면 send가 대기) `send(c,v)` `recv(c)` `close(c)` `wait(f)` `parallel_map(l,f[,동시 수])` `select(chans)` `timeout(ms,f)` `cancel(f)` `is_done(f)` `race(fns)`
 
 JSON/시간/난수: `json_parse(s)`→value `json_stringify(v[, 들여쓰기])`→str `now_ms()` `random()`→[0,1)
-`random_int(lo,hi)` `format_time(ms)`→"YYYY-MM-DD HH:MM:SS"
+`random_int(lo,hi)` `format_time(ms[, "%Y-%m-%d %H:%M:%S"[, "+09:00"]])` `parse_time(s[, 형식[, 시간대]])`→ms (형식 생략 = ISO 8601)
+
+해시·부호화: `hash("sha256"|"sha512"|"sha1"|"md5", data)`→bytes `hmac(alg, key, data)`→bytes (16진수는 `.bytes_to_hex()`)
+`base64_encode(data[, "url"])`→str `base64_decode(s)`→bytes `url_encode(s|맵)`→"a%20b"|"k=v&…" `url_decode(s)`
+`url_parse(url)`→{scheme,host,port,path,query:{},fragment} `random_bytes(n)`(암호용) `uuid([7])`
 
 정규식(자체 엔진): `regex_match(s,pat)`→bool `regex_find(s,pat)`→str|nil
-`regex_find_all(s,pat)`→list `regex_replace(s,pat,rep)` `regex_groups(s,pat)`→[전체,g1,...]|nil
-(지원: . * + ? {n}{n,}{n,m} [..][^..] \d\w\s\D\W\S ^ $ ( ) | 캡처그룹. 역참조 미지원)
+`regex_find_all(s,pat)`→list `regex_groups(s,pat)`→[전체,g1,...]|nil `regex_groups_all(s,pat)`→매치마다 [전체,g1,...]
+`regex_replace(s,pat,문자열 | fn(groups)→문자열)` (문자열은 글자 그대로 — $1 없음) `regex_split(s,pat)` `regex_escape(s)`
+(지원: * + ? {n,m}와 게으른 `*?`, [..], \d\w\s\b, ^ $, ( ), (?:..), (?<이름>..)(번호로 꺼냄), (?i)(?m)(?s). 언제나 선형 시간.
+역참조·앞뒤 살피기 (?=..) 없음 — 에러)
 
 파일: `read_file(p)`→str(UTF-8) `write_file(p,s)` `file_size(p)`→int `file_exists(p)`
 `is_dir(p)` `list_dir(p)`→names `file_append(p,s)` `file_remove(p)`(파일만)
-`file_move(src,dst)` `dir_create(p)`(중간 경로 포함)
+`file_move(src,dst)` `file_copy(src,dst)` `dir_create(p)`(중간 경로 포함) `dir_remove(p[, true])`(true = 안까지)
+`file_info(p)`→{type,size,modified}|nil `glob("src/**/*.{md,txt}")`→경로 list `file_each_line(p, fn(line))`(큰 파일, false면 중단) `temp_dir()`→새 빈 디렉터리
 (write_file/file_append/tcp_write는 str과 bytes 모두 받음)
 
 바이트(불변, 리터럴 없음): `bytes_from_str(s)` `bytes_to_str(b)`(비-UTF8이면 에러)
 `bytes_from_hex(s)` `bytes_to_hex(b)` `file_read_bytes(p)` `tcp_read_bytes(c)`
 `len(b)` `b[i]`→0..255 `slice(b,s,e)` `a + b` `a == b`. `b[i] = v`는 에러(불변)
 
-시스템: `proc_run([prog, arg...][, {stdin, cwd, env}])`→{code,stdout,stderr} (셸 미경유, 0 아닌 종료코드는 에러 아님)
-`env_get(name)`→str|nil `env_cwd()`→str `sleep(ms)`
+데이터베이스(SQLite 내장): `db_open(path | ":memory:")`→db `db_query(db, sql[, [값] | {이름: 값}])`→[{열: 값}]
+`db_exec(db, sql[, 값])`→{changes,last_id} `db_transaction(db, fn)`(에러면 되돌림) `db_close(db)`. SQL의 자리는 `?` 또는 `:이름`
+
+시스템: `proc_run([prog, arg...][, {stdin, cwd, env, on_line}])`→{code,stdout,stderr} (셸 미경유, 0 아닌 종료코드는 에러 아님)
+(on_line: fn(줄) — 출력을 받는 대로, false면 종료시킴. stdin: str·bytes·채널)
+`env_get(name[, default])`→str|nil `env_cwd()`→str `sleep(ms)`
 
 모듈: `import(spec)`→맵(모듈 export). 상대 경로는 import를 쓴 파일 기준. 바레 이름은 같은 폴더 name.bang → 위로 올라가며 bang_modules/ → BANG_PATH.
 

@@ -22,6 +22,8 @@ mod concurrency;
 mod core;
 pub use core::set_script_args;
 mod csv;
+pub(crate) mod db;
+mod encoding;
 mod fs;
 mod json;
 mod math;
@@ -140,7 +142,7 @@ pub static BUILTINS: &[Builtin] = &[
     b("is_dir", 1, 1, fs::b_is_dir), // 71
     b("sort_by", 2, 2, collections::b_sort_by), // 72
     b("unique", 1, 1, collections::b_unique), // 73
-    b("format_time", 1, 1, time::b_format_time), // 74
+    b("format_time", 1, 3, time::b_format_time), // 74
     b("ord", 1, 1, string::b_ord), // 75
     b("chr", 1, 1, string::b_chr), // 76
     b("regex_match", 2, 2, regex::b_regex_match), // 77
@@ -176,7 +178,7 @@ pub static BUILTINS: &[Builtin] = &[
     b("tcp_connect", 1, 1, net::b_tcp_connect), // 107
     b("http_get", 1, 3, net::b_http_get), // 108
     b("proc_run", 1, 2, sys::b_proc_run), // 109
-    b("env_get", 1, 1, sys::b_env_get), // 110
+    b("env_get", 1, 2, sys::b_env_get), // 110
     b("env_cwd", 0, 0, sys::b_env_cwd), // 111
     b("sleep", 1, 1, time::b_sleep), // 112
     b("file_remove", 1, 1, fs::b_file_remove), // 113
@@ -208,6 +210,31 @@ pub static BUILTINS: &[Builtin] = &[
     b("cancel", 1, 1, concurrency::b_cancel), // 139
     b("is_done", 1, 1, concurrency::b_is_done), // 140
     b("race", 1, 1, concurrency::b_race), // 141
+    b("regex_groups_all", 2, 2, regex::b_regex_groups_all), // 142
+    b("regex_split", 2, 2, regex::b_regex_split), // 143
+    b("regex_escape", 1, 1, regex::b_regex_escape), // 144
+    b("hash", 2, 2, encoding::b_hash), // 145
+    b("hmac", 3, 3, encoding::b_hmac), // 146
+    b("base64_encode", 1, 2, encoding::b_base64_encode), // 147
+    b("base64_decode", 1, 1, encoding::b_base64_decode), // 148
+    b("url_encode", 1, 1, encoding::b_url_encode), // 149
+    b("url_decode", 1, 1, encoding::b_url_decode), // 150
+    b("url_parse", 1, 1, encoding::b_url_parse), // 151
+    b("random_bytes", 1, 1, encoding::b_random_bytes), // 152
+    b("uuid", 0, 1, encoding::b_uuid), // 153
+    b("parse_time", 1, 3, time::b_parse_time), // 154
+    b("omit", 2, MANY, collections::b_omit), // 155
+    b("file_each_line", 2, 2, fs::b_file_each_line), // 156
+    b("file_info", 1, 1, fs::b_file_info), // 157
+    b("file_copy", 2, 2, fs::b_file_copy), // 158
+    b("dir_remove", 1, 2, fs::b_dir_remove), // 159
+    b("glob", 1, 1, fs::b_glob), // 160
+    b("db_open", 1, 2, db::b_db_open), // 161
+    b("db_query", 2, 3, db::b_db_query), // 162
+    b("db_exec", 2, 3, db::b_db_exec), // 163
+    b("db_transaction", 2, 2, db::b_db_transaction), // 164
+    b("db_close", 1, 1, db::b_db_close), // 165
+    b("temp_dir", 0, 0, fs::b_temp_dir), // 166
 ];
 
 /// 이름 → 번호.
@@ -223,6 +250,7 @@ pub(crate) fn may_block(idx: usize) -> bool {
         n.starts_with("http_")
             || (n.starts_with("tcp_") && !matches!(n, "tcp_listen" | "tcp_close" | "tcp_set_timeout"))
             || matches!(n, "proc_run" | "input" | "serve_event")
+            || n.starts_with("db_")
     };
     TABLE.get_or_init(|| BUILTINS.iter().map(|b| blocks(b.name)).collect()).get(idx).copied().unwrap_or(false)
 }
@@ -246,6 +274,10 @@ pub fn takes_callback(name: &str) -> bool {
             | "parallel_map"
             | "timeout"
             | "race"
+            | "regex_replace"
+            | "proc_run"
+            | "file_each_line"
+            | "db_transaction"
             | "http_post"
             | "http_request"
             | "serve_event"
@@ -352,6 +384,7 @@ pub fn categorize_error(name: &str, e: RuntimeError) -> RuntimeError {
         || name.starts_with("tcp_")
         || name.starts_with("proc_")
         || name.starts_with("env_")
+        || name.starts_with("db_")
         || matches!(
             name,
             "read_file"
@@ -365,6 +398,10 @@ pub fn categorize_error(name: &str, e: RuntimeError) -> RuntimeError {
                 | "serve_event"
                 | "input"
                 | "path_abs"
+                | "glob"
+                | "temp_dir"
+                | "uuid"
+                | "random_bytes"
         ) {
         kind::IO
     } else if name.starts_with("json_")

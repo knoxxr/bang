@@ -199,23 +199,25 @@ let sorted = sort(xs)  // sorted = [1, 2, 3], xs 는 그대로
 |---|---|
 | 타입/변환 | `str(x)` `int(x)` `float(x)` `bool(x)` `type(x)` `len(x)` |
 | 리스트 | `push(l,x)` `pop(l)` `sort(l)` `sort_by(l,keyfn)` `reverse(l)` `map(l,f)` `filter(l,f)` `reduce(l,f,init)` `any(l,f)` `all(l,f)` `sum(l)` `flat(l)` `enumerate(l)` `zip(a,b)` `range(...)` `slice(l,s,e)` `index_of(l,x)` `unique(l)` |
-| 맵 | `keys(m)` `values(m)` `has(m,k)` `get(m,k,default)` `merge(m1,m2)` |
+| 맵 | `keys(m)` `values(m)` `has(m,k)` `get(m,k[,default])` `merge(m1,m2)` `omit(m,k,...)` |
 | 문자열 | `split(s,sep)` `join(l,sep)` `trim(s)` `trim_start(s)` `trim_end(s)` `replace(s,a,b)` `contains(s,sub)` `starts_with(s,p)` `ends_with(s,p)` `upper(s)` `lower(s)` `find(s,sub)` `chars(s)` `slice(s,start,end)` `repeat(s,n)` |
 | 수학 | `idiv(a,b)`(정수 몫 — `/`는 항상 float) `abs(x)` `sqrt(x)` `floor(x)` `ceil(x)` `round(x)` `pow(b,e)` `min(...)` `max(...)` `gcd(a,b)` `clamp(x,lo,hi)` `sign(x)` `sin(x)` `cos(x)` `tan(x)` `log(x)` `log10(x)` `exp(x)` `pi()` `e()` |
 | 집합(리스트) | `union(a,b)` `intersect(a,b)` `difference(a,b)` (중복 제거) |
-| 동시성 | `channel([n])` `send(c,v)` `recv(c)` `select(chans)` `close(c)` `wait(f)` `parallel_map(l,f)` |
+| 동시성 | `channel([n])` `send(c,v)` `recv(c)` `select(chans)` `close(c)` `wait(f)` `parallel_map(l,f[,동시 수])` `timeout(ms,f)` `cancel(f)` `is_done(f)` `race(fns)` |
 | 네트워킹(서버) | `tcp_listen(addr)` `tcp_accept(s)` `tcp_read(c)` `tcp_read_until(c,marker)` `tcp_write(c,s)` `tcp_send_file(c,path)` `tcp_set_timeout(c,ms)` `tcp_close(c)` |
 | 네트워킹(클라이언트) | `tcp_connect(addr)` `http_get(url)` `http_post(url, body[, headers[, options]])` `http_request(method, url[, body[, headers[, options]]])` → `{status, headers, body}` (http/https, 리다이렉트는 따라가지 않음, map/list body는 JSON, options: `timeout_ms`·줄 단위 스트리밍 `on_line` — LLM API 예제 `examples/llm_fanout.bang`) |
 | 경로 | `path_join(a, b, ...)` `path_basename(p)` `path_dirname(p)` `path_ext(p)` `path_abs(p)` |
 | CSV | `csv_parse(text)` → `[[str]]` `csv_stringify(rows)` |
 | 이벤트 서버 | `serve_event(addr, handler)` — 논블로킹 이벤트 루프(단일 스레드 멀티플렉싱). `handler: fn(req)->resp_str` ⚠️ 단일 스레드라 CPU 무거운/블로킹 핸들러는 루프를 막음(상세·한계는 docs/SPEC.md 6.4-3) |
 | JSON | `json_parse(s)` `json_stringify(v)` |
-| 정규식 | `regex_match(s,pat)` `regex_find(s,pat)` `regex_find_all(s,pat)` `regex_replace(s,pat,repl)` `regex_groups(s,pat)` |
-| 시간/난수 | `now_ms()` `format_time(ms)` `random()` `random_int(lo,hi)` |
+| 정규식 | `regex_match(s,pat)` `regex_find(s,pat)` `regex_find_all(s,pat)` `regex_replace(s,pat,문자열 또는 함수)` `regex_groups(s,pat)` `regex_groups_all(s,pat)` `regex_split(s,pat)` `regex_escape(s)` (언제나 선형 시간) |
+| 데이터베이스 | `db_open(path)` `db_query(db,sql[,값])` `db_exec(db,sql[,값])` `db_transaction(db,f)` `db_close(db)` — SQLite 내장 |
+| 해시/부호화 | `hash(alg,data)` `hmac(alg,key,data)` `base64_encode(data[,"url"])` `base64_decode(s)` `url_encode(s또는맵)` `url_decode(s)` `url_parse(url)` |
+| 시간/난수 | `now_ms()` `format_time(ms[,형식[,시간대]])` `parse_time(s[,형식[,시간대]])` `random()` `random_int(lo,hi)` `random_bytes(n)` `uuid([7])` |
 | 문자열/문자 | `ord(s)` `chr(n)` `format(fmt, ...)` (그 외 위 문자열 행 참고) — 보간은 `f"{x:.2f}"` |
-| 파일시스템 | `read_file(p)` `write_file(p,s)` `file_append(p,s)` `file_size(p)` `list_dir(p)` `file_exists(p)` `is_dir(p)` `file_remove(p)` `file_move(src,dst)` `dir_create(p)` |
+| 파일시스템 | `read_file(p)` `write_file(p,s)` `file_append(p,s)` `file_size(p)` `list_dir(p)` `file_exists(p)` `is_dir(p)` `file_remove(p)` `file_move(src,dst)` `file_copy(src,dst)` `file_info(p)` `file_each_line(p,f)` `glob(pat)` `dir_create(p)` `dir_remove(p[,true])` `temp_dir()` |
 | 바이트(불변) | `bytes_from_str(s)` `bytes_to_str(b)` `bytes_from_hex(s)` `bytes_to_hex(b)` `file_read_bytes(p)` `tcp_read_bytes(c)` + `len` `b[i]` `slice` `+` `==` (쓰기 빌트인은 str/bytes 모두 받음) |
-| 프로세스/환경 | `proc_run([prog, args...])` → `{code, stdout, stderr}` (셸 미경유) `env_get(name)` `env_cwd()` `sleep(ms)` |
+| 프로세스/환경 | `proc_run([prog, args...][, {stdin, cwd, env, on_line}])` → `{code, stdout, stderr}` (셸 미경유) `env_get(name[,default])` `env_cwd()` `sleep(ms)` |
 | I/O | `print(...)` `print_err(...)` `input(...)` `args()` |
 | 테스트 | `assert(cond[,msg])` `assert_eq(actual, expected)` — `bang test`와 함께 |
 
@@ -381,7 +383,7 @@ $ bang check app.bang
 ```bash
 cargo build                                  # 디버그 빌드
 cargo build --release                        # 릴리스 빌드
-cargo build --no-default-features           # https(rustls) 없이 자급 코어만
+cargo build --no-default-features           # https(rustls)·SQLite 없이 자급 코어만
 cargo test                                   # 전체 테스트
 cargo clippy --all-targets -- -D warnings    # 린트
 cargo run -- run examples/fibonacci.bang     # 개발 중 실행
@@ -402,7 +404,7 @@ cargo run -- run examples/fibonacci.bang     # 개발 중 실행
 Rust로 처음부터 구현했다. 실행 엔진은 VM 하나다(초기의 트리워킹 인터프리터와 Cranelift JIT는
 v0.30.0에서 제거). 외부 파서 제너레이터를 쓰지 않고, JSON·정규식(자체 엔진+캡처)·시간·난수·HTTP까지
 stdlib를 자체 구현한다 — 런타임 의존성은 논블로킹 I/O 리액터(`polling`)와, `https` 기능용
-TLS(`rustls`+`webpki-roots`, `--no-default-features`로 제외 가능)뿐이다.
+TLS(`rustls`+`webpki-roots`), `sqlite` 기능용 SQLite(`rusqlite`)뿐이다(뒤의 둘은 `--no-default-features`로 제외 가능).
 
 ## 라이선스
 

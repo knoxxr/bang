@@ -314,6 +314,8 @@ pub enum VmValue {
     Future(Arc<VmFuture>),
     TcpListener(Arc<std::net::TcpListener>),
     TcpConn(Arc<crate::conn::Conn>),
+    #[cfg(feature = "sqlite")]
+    Db(Arc<crate::db::Db>),
     /// `type` 선언의 이름을 값으로 쓴 것 (불변)
     Type(Arc<TypeDef>),
 }
@@ -348,6 +350,8 @@ impl VmValue {
             VmValue::Future(_) => "Future",
             VmValue::TcpListener(_) => "TcpListener",
             VmValue::TcpConn(_) => "TcpConn",
+            #[cfg(feature = "sqlite")]
+            VmValue::Db(_) => "Db",
             VmValue::Type(_) => "Type",
         }
     }
@@ -427,6 +431,8 @@ impl fmt::Display for VmValue {
             VmValue::Cell(_) => write!(f, "<cell>"),
             VmValue::TcpListener(_) => write!(f, "<tcp listener>"),
             VmValue::TcpConn(_) => write!(f, "<tcp conn>"),
+            #[cfg(feature = "sqlite")]
+            VmValue::Db(_) => write!(f, "<db>"),
             VmValue::Type(t) => write!(f, "<type {}>", t.name),
         }
     }

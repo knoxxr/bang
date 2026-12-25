@@ -981,13 +981,19 @@ let info = fn_info(distance)   // {name, doc, params: <JSON Schema>, returns: <J
 | 함수 | 반환 | 실패 조건 |
 |---|---|---|
 | `proc_run(argv[, 옵션])` | `{"code": int\|nil, "stdout": str, "stderr": str}` | 빈 리스트, 문자열 아닌 원소, 명령을 찾을 수 없음 |
-| `env_get(name)` | `str`, 없으면 `nil` | 값이 유니코드가 아님 |
+| `env_get(name[, default])` | `str`, 없으면 `default`(생략하면 `nil`) | 값이 유니코드가 아님 |
 | `env_cwd()` | `str` (현재 작업 디렉터리) | 읽을 수 없음 |
 | `sleep(ms)` | `nil` | 음수 |
 | `file_remove(path)` | `nil` | 없는 파일, 디렉터리 지정 |
 | `file_move(src, dst)` | `nil` | 원본 없음, 다른 볼륨으로 이동 |
 | `dir_create(path)` | `nil` (중간 경로 포함, 이미 있으면 통과) | 같은 이름의 파일이 있음 |
 | `file_append(path, s)` | `nil` (없으면 생성) | 쓰기 실패 |
+| `file_copy(src, dst)` | `nil` (있으면 덮어씀) | 원본 없음 |
+| `file_info(path)` | `{type: "file"\|"dir"\|"other", size, modified}` (`modified`는 ms), 없으면 `nil` | 읽을 수 없음 |
+| `file_each_line(path, f)` | `nil`. 줄마다 `f(줄)`, `false`면 중단 | 없는 파일, UTF-8이 아닌 줄 |
+| `glob(pattern)` | 맞는 파일 경로 리스트 (정렬됨) | 잘못된 패턴(`value`) |
+| `dir_remove(path[, all])` | `nil`. `all`이 `true`면 안에 든 것까지 | 비어 있지 않음, 없는 디렉터리 |
+| `temp_dir()` | 새로 만든 빈 디렉터리 경로 | 만들 수 없음 |
 
 ```bang
 let r = proc_run(["git", "status", "--short"])
@@ -1000,8 +1006,12 @@ if r.code != 0 {
 - 셸을 거치지 않는다. `argv[0]`을 직접 실행하고 나머지를 인자로 넘긴다. 따라서
   셸 문법(파이프, `*` 글롭, 환경 변수 치환)은 해석되지 않으며, 셸 주입이 불가능하다.
   Windows의 `echo`/`dir`처럼 셸 내장 명령은 실행 파일이 아니므로 직접 부를 수 없다.
-- 옵션 맵(Phase 69): `stdin`(str 또는 bytes — 생략하면 빈 입력), `cwd`(실행할 디렉터리), `env`(더할 환경 변수 맵).
-  모르는 키는 `argument` 에러다.
+- 옵션 맵(Phase 69·70): `stdin`(str·bytes·채널 — 생략하면 빈 입력), `cwd`(실행할 디렉터리), `env`(더할 환경 변수 맵),
+  `on_line`(`fn(줄)`). 모르는 키는 `argument` 에러다.
+  - 채널을 `stdin`으로 주면 들어오는 값을 그대로 쓰고(줄바꿈을 붙이지 않는다) 채널이 닫히면 입력을 끝낸다. 프로세스가 먼저
+    끝나면 채널이 열려 있어도 기다리지 않는다.
+  - `on_line`은 표준 출력을 받는 대로 줄마다 부른다(같은 작업 안에서). 결과의 `stdout`은 `nil`이다. `false`를 돌려주거나
+    콜백이 에러를 내면 프로세스를 종료시킨다(앞의 경우 `code`는 `nil`).
 - 시간 제한은 `timeout(ms, () => proc_run(...))`으로 건다 — 시한이 지나면 프로세스를 종료시킨다.
 - 0이 아닌 종료 코드는 에러가 아니라 `code`로 돌려준다. Unix에서 시그널로
   종료되면 `code`는 `nil`이다.
@@ -1014,7 +1024,10 @@ if r.code != 0 {
   (바이트 값 타입 도입 전까지의 한계).
 - `serve_event` 핸들러 안의 `sleep`/`proc_run`은 단일 스레드 이벤트 루프 전체를 멈춘다.
 - `file_move`는 다른 드라이브·볼륨으로 이동하지 못한다(복사 후 삭제로 대체).
-- 디렉터리 삭제 빌트인은 없다.
+
+**`glob` 패턴** (Phase 70): `*`(이름 안의 아무 글자들) `?`(한 글자) `[a-z]` `[!a]` `{a,b}` `**`(0단계 이상의 디렉터리).
+`/`로 끝나면 디렉터리를, 아니면 파일을 찾는다. 점으로 시작하는 이름은 패턴에도 점을 적어야 맞는다. `**`는 심볼릭 링크로 된
+디렉터리를 따라가지 않는다. 결과는 어느 OS에서나 `/`로 적는다. `list_dir`의 결과도 정렬되어 있다.
 
 ---
 
@@ -1267,8 +1280,8 @@ bang test --sandbox --allow-read=fixtures                 # 테스트도 같은 
 
 | 플래그 | 검사하는 빌트인 | 목록 항목 |
 |---|---|---|
-| `--allow-read` | `read_file` `file_read_bytes` `file_exists` `is_dir` `list_dir` `file_size` `tcp_send_file` | 경로 — 그 아래 전부 |
-| `--allow-write` | `write_file` `file_append` `dir_create` `file_remove` `file_move`(양쪽) | 경로 — 그 아래 전부 |
+| `--allow-read` | `read_file` `file_read_bytes` `file_exists` `is_dir` `list_dir` `file_size` `file_info` `file_each_line` `glob` `file_copy`(원본) `db_open` `tcp_send_file` | 경로 — 그 아래 전부 |
+| `--allow-write` | `write_file` `file_append` `dir_create` `dir_remove` `file_remove` `file_move`(양쪽) `file_copy`(대상) `db_open`(`readonly`가 아닐 때) `temp_dir`(시스템 임시 디렉터리) | 경로 — 그 아래 전부 |
 | `--allow-net` | `http_get` `http_post` `http_request` `tcp_connect` `tcp_listen` `serve_event` | `host`(모든 포트) 또는 `host:port` |
 | `--allow-run` | `proc_run` | 프로그램 이름(`argv[0]`과 정확히 같아야 함) |
 | `--allow-env` | `env_get` | 변수 이름 |
@@ -1280,6 +1293,7 @@ bang test --sandbox --allow-read=fixtures                 # 테스트도 같은 
   상위 디렉터리를 풀고 나머지를 붙임) 허가 경로 아래인지 본다. `data/../secret`이나 `data` 안의 링크로 빠져나갈 수 없다.
 - **네트워크 비교**: 호스트 이름 문자열 그대로 비교한다(DNS를 풀지 않음 — `localhost`와 `127.0.0.1`은 다르다). URL은 스킴
   기본 포트(http 80, https 443)를 쓴다. `tcp_accept`·`tcp_read` 등은 이미 허가된 연결·리스너에만 쓸 수 있으므로 검사하지 않는다.
+- **데이터베이스**: `db_open(":memory:")`은 언제나 된다. 권한 모드에서는 SQL의 `ATTACH`·`VACUUM INTO`로 다른 파일을 열 수 없다.
 - **import**: 모듈 적재는 허용하되 `.bang` 파일만 불러올 수 있다(다른 파일을 import로 읽어 에러 메시지로 내용을 흘리지 못하게).
   모듈 코드도 같은 권한으로 실행된다.
 - **범위**: 권한은 프로세스 전체에 한 번 설정되고 스크립트가 바꿀 수 없다. `spawn`·`parallel_map` 작업, 콜백, 메서드 문법
@@ -1302,3 +1316,74 @@ bang --sandbox --max-time=10s --max-memory=256m generated.bang
   2초 안에 정리가 끝나지 않으면 강제로 끝낸다.
 - 메모리는 bang이 할당한 양을 센다(`proc_run`으로 띄운 프로세스는 세지 않는다). 짧은 순간에 한도를 크게(1.5배, 적어도 64MB) 넘어서면
   정리를 기다리지 않고 바로 끝낸다.
+
+---
+
+## 18. 정규식 (Phase 21~22, Phase 70에서 다시 씀)
+
+| 빌트인 | 결과 |
+|---|---|
+| `regex_match(s, pat)` | 어딘가 맞는 곳이 있으면 `true` |
+| `regex_find(s, pat)` | 가장 왼쪽 매치, 없으면 `nil` |
+| `regex_find_all(s, pat)` | 겹치지 않는 매치 리스트 |
+| `regex_groups(s, pat)` | 가장 왼쪽 매치의 `[전체, 그룹1, ...]`, 없으면 `nil`. 참여하지 않은 그룹은 `nil` |
+| `regex_groups_all(s, pat)` | 매치마다 `[전체, 그룹1, ...]` |
+| `regex_replace(s, pat, r)` | `r`이 문자열이면 **글자 그대로** 바꾼다(`$1` 같은 표기 없음). 함수면 `r([전체, 그룹1, ...])`의 결과(문자열)로 바꾼다 |
+| `regex_split(s, pat)` | 매치 사이의 조각들. 빈 매치에서는 나누지 않는다 |
+| `regex_escape(s)` | `s`를 글자 그대로 찾는 패턴 |
+
+**문법**: 글자, `.`(줄바꿈 제외), `[abc]` `[^a-z]`, `\d`(ASCII 숫자) `\w`(유니코드 글자·숫자·`_`) `\s`와 부정 `\D \W \S`,
+`\b \B`, `^ $`(글 전체의 처음·끝) `\A \z`, `( )` `(?: )` `(?<이름> )`(이름은 읽는 사람을 위한 것 — 번호로 꺼낸다), `|`,
+`* + ? {n} {n,} {n,m}`과 뒤에 `?`를 붙인 게으른 꼴, `\n \t \r \f \v \0 \xHH \uHHHH \u{H…}`,
+플래그 `(?i)`(대소문자 무시) `(?m)`(`^ $`가 줄마다) `(?s)`(`.`이 줄바꿈도) — 그 자리부터 묶음 끝까지, `(?i: )`는 그 안에만.
+
+- **언제나 선형 시간**이다: 실행 시간이 (패턴 길이 × 글 길이)에 비례하고 폭주하는 패턴이 없다. 그래서 역참조(`\1`)와
+  앞뒤 살피기(`(?=…)` 등)는 지원하지 않는다 — 조용히 다르게 해석하지 않고 `value` 에러를 낸다. 모르는 이스케이프(`\q`)도 에러다.
+- 갈래(`|`)는 왼쪽을 먼저 고른다(Perl·Python과 같음). 빈 매치 다음에는 한 글자 나아가서 찾는다.
+- 반복 횟수는 1000까지. 패턴이 지나치게 커지면 에러다.
+
+---
+
+## 19. 데이터베이스 (Phase 70)
+
+SQLite가 실행 파일 안에 들어 있다(`sqlite` cargo 기능, 기본 켜짐 — 끄고 빌드하면 `db_*`는 catch 가능한 에러).
+
+| 빌트인 | 결과 |
+|---|---|
+| `db_open(path[, {readonly: bool}])` | 연결(`Db`). 파일이 없으면 만든다. `":memory:"`는 메모리에만 있는 데이터베이스 |
+| `db_query(db, sql[, params])` | 행마다 `{열 이름: 값}` 맵. 행을 돌려주지 않는 문장은 `argument` 에러 |
+| `db_exec(db, sql[, params])` | `{changes, last_id}`. `params`가 없으면 `;`로 나눈 여러 문장을 실행할 수 있다 |
+| `db_transaction(db, f)` | `f()`를 트랜잭션 안에서 부르고 그 결과를 돌려준다 |
+| `db_close(db)` | 닫는다. 그 뒤의 사용은 `io` 에러. 참조가 모두 사라지면 저절로 닫힌다 |
+
+- **값 넣기**: `params`가 리스트면 `?`에 차례로, 맵이면 `:이름`에 넣는다. 개수가 다르거나 이름이 빠지거나 남으면 에러다.
+- **값의 대응**: null·integer·real·text·blob ↔ `nil`·`int`·`float`·`str`·`bytes`. `bool`은 1·0으로 들어간다(SQLite에 참거짓이
+  없다). 리스트·맵은 `argument` 에러 — `json_stringify`를 거친다.
+- 같은 이름의 열이 둘이면 에러다(맵에서 하나가 조용히 사라지지 않게) — `AS`로 이름을 붙인다.
+- **트랜잭션**: `f`가 에러를 내거나 취소되면 되돌리고 그 에러를 그대로 던진다. 겹쳐 쓰면 안쪽은 저장점(savepoint)이 되어 안쪽만
+  되돌릴 수 있다.
+- **동시성**: 연결은 채널처럼 참조다. 여러 작업이 함께 쓸 수 있고 문장은 한 번에 하나씩 실행된다. 한 작업의 트랜잭션이 끝날
+  때까지 다른 작업은 기다린다(5초를 넘으면 `timeout` 에러). 그래서 트랜잭션 **안에서 시작한** 작업이 같은 연결을 쓰면 `timeout`이
+  된다. 다른 프로세스가 파일을 잠그고 있을 때도 5초까지 기다린다. `timeout`·`cancel`은 도는 질의를 끊는다.
+- 외래 키 검사(`foreign_keys`)는 켜져 있다(SQLite의 기본과 다르다).
+- 에러 종류: SQL 문법·제약 위반은 `value`, 인자가 틀리면 `argument`, 파일 문제는 `io`, 잠금 대기는 `timeout`.
+
+---
+
+## 20. 해시·부호화·시간 (Phase 70)
+
+| 빌트인 | 결과 |
+|---|---|
+| `hash(alg, data)` / `hmac(alg, key, data)` | `bytes`. `alg`는 `"sha256"` `"sha512"` `"sha1"` `"md5"`. `data`·`key`는 str(UTF-8)이나 bytes |
+| `base64_encode(data[, "url"])` / `base64_decode(s)` | str / bytes. `"url"`은 `-_`를 쓰고 `=`를 뺀다. 풀 때는 두 글자표를 모두 받고 공백을 무시한다 |
+| `url_encode(s)` / `url_decode(s)` | RFC 3986의 unreserved 글자 말고는 `%XX`. `url_decode`는 `+`를 그대로 둔다 |
+| `url_encode(map)` | 쿼리 문자열. `nil`인 값은 빼고, 리스트는 같은 이름을 되풀이한다 |
+| `url_parse(url)` | `{scheme, host, port, path, query, fragment}`. `port`는 없으면 http 80·https 443, `path`는 푼 것, `query`는 맵(같은 이름이 여럿이면 마지막). `/a?b=1`처럼 경로만 줘도 된다 |
+| `random_bytes(n)` / `uuid([4\|7])` | 운영체제의 암호용 난수 / UUID. 7은 만든 시각 순으로 정렬된다 |
+| `format_time(ms[, fmt[, tz]])` | 기본 형식 `"%Y-%m-%d %H:%M:%S"`, 기본 시간대 UTC |
+| `parse_time(s[, fmt[, tz]])` | 유닉스 시각(ms). 형식을 생략하면 ISO 8601. 글에 시차가 없으면 `tz`(기본 UTC)로 본다 |
+
+- 형식: `%Y %m %d %H %M %S`, `%L`(밀리초), `%z`(`+09:00`), `%a %A %b %B`(영어 이름), `%j`(연중 날짜), `%u`(월=1), `%s`(초), `%%`.
+  읽을 때 형식의 공백은 0개 이상의 공백과 맞는다. 없는 날짜(2월 30일)는 `value` 에러다.
+- 시간대는 `"+09:00"` 꼴의 고정 시차만 받는다. 지역 이름(`Asia/Seoul`)과 서머타임은 지원하지 않는다.
+- `random`·`random_int`는 빠른 난수다. 추측되면 안 되는 값은 `random_bytes`·`uuid`로 만든다.

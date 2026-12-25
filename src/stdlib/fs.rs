@@ -24,9 +24,11 @@ pub(crate) fn b_list_dir(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result
     let mut names = Vec::new();
     let rd = std::fs::read_dir(path).map_err(|e| RuntimeError::new(format!("list_dir('{path}'): {e}"), span))?;
     for entry in rd.flatten() {
-        names.push(VmValue::str(entry.file_name().to_string_lossy().into_owned()));
+        names.push(entry.file_name().to_string_lossy().into_owned());
     }
-    Ok(VmValue::list(names))
+    // 운영체제가 주는 순서는 실행할 때마다 다를 수 있다
+    names.sort();
+    Ok(VmValue::list(names.into_iter().map(VmValue::str).collect()))
 }
 
 /// 70: file_exists(path) → Bool
@@ -92,6 +94,106 @@ pub(crate) fn b_file_read_bytes(_vm: &mut Vm, args: Vec<VmValue>, span: Span) ->
     let path = str_arg("file_read_bytes", &args[0], span)?;
     let data = std::fs::read(path).map_err(|e| RuntimeError::new(format!("file_read_bytes('{path}'): {e}"), span))?;
     Ok(VmValue::Bytes(Arc::new(data)))
+}
+
+/// 156: file_each_line(path, f) → nil. 줄마다 f(줄)을 부른다 — 파일 전체를 메모리에 올리지 않는다.
+/// f가 false를 돌려주면 그만 읽는다.
+pub(crate) fn b_file_each_line(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    use std::io::BufRead;
+    let path = str_arg("file_each_line", &args[0], span)?;
+    let fail = |e: &dyn std::fmt::Display| RuntimeError::new(format!("file_each_line('{path}'): {e}"), span);
+    let mut file = std::io::BufReader::with_capacity(1 << 16, std::fs::File::open(path).map_err(|e| fail(&e))?);
+    let mut buf = Vec::new();
+    let mut n = 0;
+    loop {
+        buf.clear();
+        n += 1;
+        if file.read_until(b'\n', &mut buf).map_err(|e| fail(&e))? == 0 {
+            return Ok(VmValue::Nil);
+        }
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+        }
+        let line = std::str::from_utf8(&buf).map_err(|_| fail(&format!("{n}번째 줄이 UTF-8이 아님")))?;
+        if let VmValue::Bool(false) = vm.call_value(&args[1], [VmValue::str(line)], span)? {
+            return Ok(VmValue::Nil);
+        }
+    }
+}
+
+/// 157: file_info(path) → {type: "file"|"dir"|"other", size, modified(ms)}. 없으면 nil.
+pub(crate) fn b_file_info(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    let path = str_arg("file_info", &args[0], span)?;
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(VmValue::Nil),
+        Err(e) => return Err(RuntimeError::new(format!("file_info('{path}'): {e}"), span)),
+    };
+    let kind = match () {
+        _ if meta.is_file() => "file",
+        _ if meta.is_dir() => "dir",
+        _ => "other",
+    };
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    let mut m = OrderedMap::new();
+    m.insert("type", VmValue::str(kind));
+    m.insert("size", VmValue::Int(meta.len() as i64));
+    m.insert("modified", modified.map_or(VmValue::Nil, |d| VmValue::Int(d.as_millis() as i64)));
+    Ok(VmValue::map(m))
+}
+
+/// 158: file_copy(src, dst) → nil (dst가 있으면 덮어쓴다)
+pub(crate) fn b_file_copy(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    let src = str_arg("file_copy", &args[0], span)?;
+    let dst = str_arg("file_copy", &args[1], span)?;
+    std::fs::copy(src, dst).map_err(|e| RuntimeError::new(format!("file_copy('{src}', '{dst}'): {e}"), span))?;
+    Ok(VmValue::Nil)
+}
+
+/// 159: dir_remove(path[, true]) → nil. 둘째 인자가 true면 안에 든 것까지 지운다 (심볼릭 링크는 따라가지 않음).
+pub(crate) fn b_dir_remove(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    let path = str_arg("dir_remove", &args[0], span)?;
+    let all = match args.get(1) {
+        None => false,
+        Some(VmValue::Bool(b)) => *b,
+        Some(other) => {
+            let msg = format!("dir_remove(): 둘째 인자는 true나 false여야 함, {} 발견", other.type_name());
+            return Err(RuntimeError::new(msg, span).with_kind(kind::ARGUMENT));
+        }
+    };
+    let r = if all { std::fs::remove_dir_all(path) } else { std::fs::remove_dir(path) };
+    r.map_err(|e| RuntimeError::new(format!("dir_remove('{path}'): {e}"), span))?;
+    Ok(VmValue::Nil)
+}
+
+/// 160: glob(패턴) → 맞는 파일 경로들 (정렬됨). 패턴이 /로 끝나면 디렉터리를 찾는다.
+pub(crate) fn b_glob(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    let pat = str_arg("glob", &args[0], span)?;
+    let found = crate::glob::glob(pat, &|dir| crate::permissions::may_read("glob", dir)).map_err(|e| {
+        let (k, m) = match e {
+            crate::glob::Error::Pattern(m) => (kind::VALUE, format!("glob('{pat}'): {m}")),
+            crate::glob::Error::Io(m) => (kind::IO, format!("glob('{pat}'): {m}")),
+            crate::glob::Error::Denied(m) => (kind::PERMISSION, m),
+        };
+        RuntimeError::new(m, span).with_kind(k)
+    })?;
+    Ok(VmValue::list(found.into_iter().map(VmValue::str).collect()))
+}
+
+/// 166: temp_dir() → 새로 만든 빈 임시 디렉터리의 경로 (지우는 것은 부른 쪽의 일)
+pub(crate) fn b_temp_dir(_vm: &mut Vm, _args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    let fail = |e: std::io::Error| RuntimeError::new(format!("temp_dir(): {e}"), span);
+    let mut id = [0u8; 8];
+    crate::digest::os_random(&mut id).map_err(fail)?;
+    let dir = std::env::temp_dir().join(format!("bang-{:016x}", u64::from_le_bytes(id)));
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&dir).map_err(fail)?;
+    Ok(VmValue::str(path_str(&dir)))
 }
 
 // ── 경로 (Phase 52) — 문자열만 다루며 파일시스템에 접근하지 않는다 (path_abs 제외) ──

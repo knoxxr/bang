@@ -78,13 +78,16 @@ src/
   cycles        순환 참조 수집기 — 후보 상태 벡터에서 trial deletion (src/cycles.rs)
   runtime/      RuntimeError + 채널(BangChannel, try_recv는 select용) + 채널 전송용 데이터 전용 Value
   stdlib/       빌트인 단일 등록 테이블(mod.rs BUILTINS: 이름·인자 수·구현) + 분야별 구현 파일
-                (core/concurrency/string/collections/math/json/time/fs/regex/net/sys/bytes/csv/types).
+                (core/concurrency/string/collections/math/json/time/fs/regex/net/sys/bytes/csv/types/encoding/db).
                 resolver(이름·인자 수)와 VM(디스패치)이 이 테이블 하나를 읽는다 (Phase 44).
   scheduler     작업 스레드 풀 (Phase 9, 67). 기다리며 막히는 코드는 scheduler::blocking()으로 알린다 — 다른 워커가 대신 돈다
   codegen/      [실험적] AOT C 트랜스파일러(transpile) — 정수·문자열·함수 부분집합, 미지원은 에러
   types         런타임 타입 (Phase 68): 표기 → Type, 값 검사·설명(경로)·JSON Schema. 오타 제안(nearest)도 여기
   typeck        정적 타입 검사 (Phase 25, Phase 68에서 다시 씀). bang check 통합, 확실한 잘못만 보고
-  regex/        자체 정규식 엔진 (Phase 21~22, 백트래킹 VM + 캡처)
+  regex/        자체 정규식 엔진 (Phase 70에서 다시 씀) — parse.rs(패턴 → 프로그램) + mod.rs(방문 표시 백트래킹 / Pike VM, 언제나 선형)
+  digest        해시(md5·sha1·sha256·sha512)·HMAC·OS 난수 (Phase 70, src/digest.rs)
+  glob          파일 찾기 패턴 (Phase 70, src/glob.rs) — 디렉터리를 열 때마다 권한 검사
+  db            SQLite 연결 (Phase 70, src/db.rs, sqlite feature) — 작업끼리 차례 지키기·트랜잭션·취소
   pkg/          bang.toml 매니페스트 파서 (Phase 23, bang add/install)
   conn          끊을 수 있는 소켓 I/O (Phase 69) — 논블로킹 소켓 + 취소로 깨울 수 있는 대기. 새 네트워크 코드는 이것을 쓴다
   limits        실행 한도 (Phase 69) — --max-time/--max-memory, 할당량을 세는 전역 할당기
@@ -119,10 +122,11 @@ wiki/           GitHub Wiki 사용자 매뉴얼 원본(한국어 14페이지). �
 빌트인 명명 규칙
   - 분야 접두사: tcp_* (소켓), regex_*, json_*, proc_* (프로세스), env_* (환경),
     file_* (파일), dir_* (디렉터리), bytes_* (바이트 변환), path_* (경로 문자열), csv_* (CSV),
-    http_* (HTTP 클라이언트). 동사는 접두사 뒤: file_read_bytes.
+    http_* (HTTP 클라이언트), db_* (데이터베이스), url_*, base64_*. 동사는 접두사 뒤: file_read_bytes.
   - 기존 비접두사 이름(read_file, list_dir, is_dir, sleep 등)은 번호 계약상 유지하며 개명하지 않는다.
   - 범용 연산(len, slice, push, map 등)은 접두사 없이 여러 타입을 받는 하나의 이름으로 확장한다.
-의존성: polling(리액터), rustls+webpki-roots(https feature, 기본 켜짐 — 자급 코어의 유일한 예외).
+의존성: polling(리액터), rustls+webpki-roots(https feature)와 rusqlite(sqlite feature) — 기본 켜짐, 자급 코어의 두 예외.
+        최소 Rust 1.89 (rusqlite).
         CI는 --no-default-features 빌드도 검증. (cranelift는 Phase 44에서 JIT와 함께 제거)
 eval/           LLM 정답률 측정 (Phase 66): tasks/<id>/{task.md, reference.bang, solution_test.bang} + run.bang(bang으로 작성).
                 bang eval/run.bang --reference / --empty 는 API 없이 과제 검증(tests/eval_test.rs가 CI에서 실행).
@@ -857,4 +861,14 @@ Value는 Clone + Send를 만족해야 한다(스레드 이동 가능). 데이터
                넓힌 것: parallel_map(동시 수) http_get(headers, options) proc_run(stdin·cwd·env) json_stringify(들여쓰기)
                round(자릿수) int(진법) get·split·slice·enumerate의 선택 인자.
              한도: --max-time, --max-memory (src/limits.rs, run·test). 넘으면 limit 에러로 취소 → 2초 안에 안 끝나면 강제 종료.
-             에러 종류 timeout·cancelled 추가. 회귀: tests/concurrency_test.rs +12, conn 단위 +4, limits·task 단위 +2.
+             에러 종류 timeout·cancelled 추가. 회귀: tests/concurrency_test.rs +11, conn 단위 +4, limits·task 단위 +2.
+✅ Phase 70 — 표준 라이브러리: 실무에 꼭 필요한 것 — v0.55.0  [동작 바뀜]
+             정규식 다시 씀(src/regex/): 언제나 선형 시간((a+)+$ 폭주 없음), 게으른 수량자·\b·(?:)·(?<이름>)·(?i)(?m)(?s),
+               역참조·앞뒤 살피기·모르는 이스케이프는 에러(이전: 조용히 다르게 해석). Python re와 무작위 6000건 비교.
+             빌트인 142~166: regex_groups_all/split/escape, hash·hmac·base64_*·url_*·random_bytes·uuid(자체 구현, src/digest.rs),
+               parse_time, omit(맵에서 키 빼기), file_each_line·file_info·file_copy·dir_remove·glob·temp_dir,
+               db_open/query/exec/transaction/close (SQLite — rusqlite bundled, sqlite feature. 헌법 5조의 두 번째 예외).
+             넓힌 것: regex_replace(함수), format_time(형식·시차), env_get(기본값), proc_run(on_line·stdin에 채널).
+             (동작 변경) list_dir는 정렬된 결과. random_int는 치우침 없음·전체 범위. 난수 시드는 OS에서.
+             DB: 연결은 작업끼리 공유(차례 지키기, 5초 → timeout), 트랜잭션은 BEGIN IMMEDIATE·겹치면 savepoint·취소면 rollback,
+               권한 모드에서는 ATTACH 금지. 회귀: tests/stdlib_test.rs +9, 정규식 단위 6, digest 단위 3.

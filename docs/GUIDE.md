@@ -29,7 +29,7 @@
 
 ### 요구사항
 
-- Rust 1.82 이상 ([rustup.rs](https://rustup.rs) 설치)
+- Rust 1.89 이상 ([rustup.rs](https://rustup.rs) 설치)
 - MSVC 링커 (Windows): Visual Studio Build Tools 설치 후 **C++ 빌드 도구** 선택
 - AOT 컴파일 시: GCC 또는 Clang (`cc` 명령)
 
