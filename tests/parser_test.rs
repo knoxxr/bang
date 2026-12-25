@@ -145,7 +145,7 @@ fn test_higher_order_parsed() {
         .iter()
         .filter(|s| {
             if let StmtKind::Let { value, .. } = &s.kind {
-                matches!(value.kind, ExprKind::Function { .. })
+                matches!(value.kind, ExprKind::Function(_))
             } else {
                 false
             }

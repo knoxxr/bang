@@ -13,12 +13,12 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::ast::TypeAnn;
 use crate::future::VmFuture;
 use crate::lexer::token::Span;
 use crate::omap::OrderedMap;
 use crate::op::Op;
 use crate::runtime::BangChannel;
+use crate::types::{Type, TypeDef};
 
 // ============================================================================
 // StrObj — 불변 문자열 + 파생 정보 캐시
@@ -314,6 +314,8 @@ pub enum VmValue {
     Future(Arc<VmFuture>),
     TcpListener(Arc<std::net::TcpListener>),
     TcpConn(Arc<Mutex<std::net::TcpStream>>),
+    /// `type` 선언의 이름을 값으로 쓴 것 (불변)
+    Type(Arc<TypeDef>),
 }
 
 impl VmValue {
@@ -346,6 +348,7 @@ impl VmValue {
             VmValue::Future(_) => "Future",
             VmValue::TcpListener(_) => "TcpListener",
             VmValue::TcpConn(_) => "TcpConn",
+            VmValue::Type(_) => "Type",
         }
     }
 
@@ -424,6 +427,7 @@ impl fmt::Display for VmValue {
             VmValue::Cell(_) => write!(f, "<cell>"),
             VmValue::TcpListener(_) => write!(f, "<tcp listener>"),
             VmValue::TcpConn(_) => write!(f, "<tcp conn>"),
+            VmValue::Type(t) => write!(f, "<type {}>", t.name),
         }
     }
 }
@@ -702,11 +706,28 @@ pub struct CompiledFn {
     pub tops: Vec<u16>,
     pub consts: Vec<VmValue>,
     pub methods: Vec<MethodSite>,
-    pub types: Vec<TypeAnn>,
+    pub types: Vec<Type>,
+    pub info: FnInfo,
     pub module: Option<Arc<ModuleShape>>,
     /// 레지스터 창 크기
     pub nregs: usize,
     pub upvals: Vec<UpvalDesc>,
+}
+
+/// 함수가 스스로에 대해 아는 것 — `fn_info(f)`와 도구 스키마가 읽는다 (실행에는 쓰지 않는다).
+#[derive(Debug, Clone, Default)]
+pub struct FnInfo {
+    pub doc: Option<String>,
+    /// 매개변수마다: 타입, 설명, 상수 기본값
+    pub params: Vec<ParamInfo>,
+    pub ret: Option<Type>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ParamInfo {
+    pub ty: Option<Type>,
+    pub doc: Option<String>,
+    pub default: Option<VmValue>,
 }
 
 pub struct VmClosure {

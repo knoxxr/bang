@@ -53,7 +53,11 @@ f-문자열과 형식 지정(`{x:.2f}`, `{n:,}`), 슬라이스, `in`/`not in`, `
 | `x if c else y` | `if c { x } else { y }` |
 | `a // b` | `idiv(a, b)` (`//`는 주석) |
 | `a ** b` | `pow(a, b)` |
-| `lambda x: x * 2` | `fn(x) { return x * 2 }` |
+| `lambda x: x * 2` | `x => x * 2` |
+| `f(*args, **kwargs)` | `f(...리스트, ...맵)` |
+| `match x: case ...` | `match x { 패턴 => 결과 }` |
+| `@dataclass`, `TypedDict` | `type User = {name: str, age?: int}` |
+| `x if x is not None else d` | `x ?? d` |
 | `xs.append(v)` | `xs += [v]` |
 | `xs.sort()` (제자리) | `xs = xs.sort()` |
 | `xs.pop()` | `let v = xs[-1]` 그리고 `xs = xs[:-1]` |
@@ -126,9 +130,9 @@ print(a)        // Python이면 [1, 2, 3]
 
 `{name: 1}`의 `name`은 변수가 아니라 문자열 `"name"`입니다(JavaScript와 같음).
 
-### 7. 키워드 인자·가변 인자가 없다
+### 7. 내장 함수는 키워드 인자를 받지 않는다
 
-`f(x, verbose=True)`나 `*args`, `**kwargs`가 없습니다. 선택 항목이 많으면 맵을 넘기세요: `connect({"host": "a", "port": 1})`.
+직접 만든 함수는 `f(x, verbose = true)`처럼 부를 수 있지만, 내장 함수에는 순서대로만 넘깁니다. 정렬 기준은 `sorted(xs, key=f)`가 아니라 `xs.sort_by(f)`입니다.
 
 ## 동시성: 가장 큰 차이
 
@@ -163,8 +167,8 @@ print(results)
 
 ## 아직 Python이 나은 것
 
-- 순차 실행 속도 (bang이 CPython보다 약 4배 느림 — [벤치마크](https://github.com/knoxxr/bang/blob/main/bench/README.md))
-- 라이브러리 생태계 (bang은 내장 135개 + git 패키지)
-- 클래스, 데코레이터, 제너레이터, 컴프리헨션, 키워드 인자
+- 문자열·맵을 많이 다루는 순차 코드의 속도 (CPython이 약 1.5배 빠름 — [벤치마크](https://github.com/knoxxr/bang/blob/main/bench/README.md))
+- 라이브러리 생태계 (bang은 내장 138개 + git 패키지)
+- 클래스, 데코레이터, 제너레이터, 컴프리헨션
 
 [한계와 FAQ](한계와-FAQ)도 함께 보세요.

@@ -8,9 +8,7 @@
 | `async`/`await` | `spawn` — 영원히 추가하지 않습니다 (설계 원칙) |
 | 락, 뮤텍스, 공유 메모리 | 채널, 작업의 반환값 — 영원히 추가하지 않습니다 |
 | 맵에서 키 삭제 | 필요한 키만 골라 새 맵 |
-| 키워드 인자, 가변 인자 | 맵 하나를 인자로 |
 | 컴프리헨션, 제너레이터 | `map`/`filter`, 채널 |
-| `finally` | `catch`에서 정리 후 다시 `throw` |
 | 집합 타입 | 리스트 + `unique`/`union`/`intersect`/`difference` |
 | 날짜 계산, 시간대 | `now_ms()`(밀리초) 산술 + `format_time`(UTC) |
 | C 확장(FFI) | `proc_run`으로 외부 프로그램 호출 |

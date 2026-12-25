@@ -144,6 +144,9 @@ const GOLDEN: &[(usize, &str, Option<usize>)] = &[
     (132, "http_post", None),
     (133, "http_request", None),
     (134, "idiv", Some(2)),
+    (135, "schema", Some(1)),
+    (136, "validate", Some(2)),
+    (137, "fn_info", Some(1)),
 ];
 
 #[test]

@@ -39,8 +39,13 @@ struct LineScan {
 
 /// 줄을 잇는 마지막 토큰인가: 이항 연산자·대입·`and`/`or` (콤마는 제외 — 괄호 안 나열)
 fn is_continuation(last: &str) -> bool {
-    matches!(last, "and" | "or")
-        || last.chars().last().is_some_and(|c| matches!(c, '+' | '-' | '*' | '/' | '%' | '=' | '<' | '>'))
+    matches!(last, "and" | "or" | "??")
+        || last.chars().last().is_some_and(|c| matches!(c, '+' | '-' | '*' | '/' | '%' | '=' | '<' | '>' | '|'))
+}
+
+/// 앞줄의 식·타입을 잇는 줄인가: 메서드 사슬(`.f()`, `?.f()`)과 합집합 갈래(`| T`).
+fn continues_previous(line: &str) -> bool {
+    (line.starts_with('.') && !line.starts_with("...")) || line.starts_with("?.") || line.starts_with('|')
 }
 
 /// 한 줄을 훑는다. `start`는 줄 시작 시점의 상태.
@@ -167,7 +172,7 @@ fn scan_line(line: &str, start: Mode) -> LineScan {
                     last.push(c);
                 } else {
                     in_word = false;
-                    last = c.to_string();
+                    last = if c == '?' && last == "?" && chars[i - 1] == '?' { "??".into() } else { c.to_string() };
                 }
                 i += 1;
             }
@@ -219,12 +224,12 @@ pub fn reindent(source: &str) -> String {
             // 맨 앞 닫는 괄호가 닫는 괄호들 중 가장 바깥 것을 연 줄의 수준
             level = if closers > 0 && closers <= openers.len() {
                 openers[openers.len() - closers]
-            } else if cont {
+            } else if cont || (continues_previous(trimmed) && !out.is_empty()) {
                 stmt_level + 1 // 이어지는 줄: 문장 첫 줄보다 한 단계
             } else {
                 content_level(&openers)
             };
-            if !cont {
+            if !cont && !continues_previous(trimmed) {
                 stmt_level = level;
             }
             cont = continues;
@@ -318,6 +323,14 @@ mod tests {
         let src = "let m = {\n\"a\": [\n1,\n2\n],\n}\nf(fn(x) {\nreturn x\n})\n";
         let want = "let m = {\n    \"a\": [\n        1,\n        2\n    ],\n}\nf(fn(x) {\n    return x\n})\n";
         assert_eq!(format_source(src).unwrap(), want);
+    }
+
+    #[test]
+    fn method_chains_and_union_arms_hang() {
+        let src = "type A =\n| {k: 1}\n| {k: 2}\nlet y = xs\n.map(x => x + 1)\n.filter(x => {\nreturn x > 1\n})\nlet z = a ??\nb\nlet q = [\n...xs,\n1\n]\nlet w = 1\n";
+        let want = "type A =\n    | {k: 1}\n    | {k: 2}\nlet y = xs\n    .map(x => x + 1)\n    .filter(x => {\n        return x > 1\n    })\nlet z = a ??\n    b\nlet q = [\n    ...xs,\n    1\n]\nlet w = 1\n";
+        assert_eq!(format_source(src).unwrap(), want);
+        assert_eq!(format_source(want).unwrap(), want);
     }
 
     #[test]

@@ -360,6 +360,25 @@ impl Vm {
                     self.call_spread(fbase, dst, base)?;
                     load!();
                 }
+                Op::LoadMethod { base, site } => {
+                    tri!(settle(rm!(base)));
+                    let f = unsafe { &(*clo).func };
+                    let (callee, args) = tri!(load_method(take!(base), &f.methods[site as usize]));
+                    set!(base, callee);
+                    set!(base + 1, VmValue::list(args));
+                }
+                Op::ArgExtend { args, src } => {
+                    tri!(settle(rm!(src)));
+                    let v = take!(src);
+                    if let VmValue::Map(_) = v {
+                        if let VmValue::Nil = r!(args + 1) {
+                            set!(args + 1, VmValue::map(crate::omap::OrderedMap::new()));
+                        }
+                        tri!(merge_named(rm!(args + 1), v));
+                    } else {
+                        tri!(extend_list(rm!(args), v));
+                    }
+                }
                 Op::Closure { dst, k } => {
                     if let VmValue::Function(f) = k!(k) {
                         let mut upvals = Vec::with_capacity(f.upvals.len());
@@ -471,6 +490,16 @@ impl Vm {
                     tri!(settle(rm!(obj)));
                     set!(dst, tri!(ops::field(r!(obj), name)));
                 }
+                Op::IndexOpt { dst, obj, key, nil_ok } => {
+                    tri!(settle(rm!(obj)));
+                    tri!(settle(rm!(key)));
+                    set!(dst, tri!(ops::index_opt(r!(obj), r!(key), nil_ok)));
+                }
+                Op::MapRest { dst, src, base, n } => {
+                    tri!(settle(rm!(src)));
+                    let keys = unsafe { std::slice::from_raw_parts(regs.add(base as usize), n as usize) };
+                    set!(dst, tri!(map_rest(r!(src), keys)));
+                }
                 Op::Slice { dst, obj, base } => {
                     tri!(settle(rm!(obj)));
                     tri!(settle(rm!(base)));
@@ -537,6 +566,15 @@ impl Vm {
                     for (i, v) in items.iter().enumerate() {
                         set!(base as usize + i, v.clone());
                     }
+                }
+
+                Op::UnpackRest { src, base, n } => {
+                    tri!(settle(rm!(src)));
+                    let (head, tail) = tri!(unpack_rest(r!(src), n as usize));
+                    for (i, v) in head.iter().enumerate() {
+                        set!(base as usize + i, v.clone());
+                    }
+                    set!(base + n, tail);
                 }
 
                 // ── 반복 ──
@@ -622,8 +660,19 @@ impl Vm {
                 Op::IsType { dst, a, t } => {
                     tri!(settle(rm!(a)));
                     let f = unsafe { &(*clo).func };
-                    let ok = f.types.get(t as usize).is_some_and(|t| matches_type(r!(a), *t));
+                    let ok = f.types.get(t as usize).is_some_and(|t| t.matches(r!(a)));
                     set!(dst, VmValue::Bool(ok));
+                }
+                Op::BindType { src, k } => {
+                    tri!(settle(rm!(src)));
+                    match (r!(src), k!(k)) {
+                        (VmValue::Type(t), VmValue::Type(slot)) => slot.define(crate::types::Type::Named(t.clone())),
+                        (other, VmValue::Type(slot)) => {
+                            let m = format!("'{}'은(는) 타입이 아님 — {} 값입니다", slot.name, other.type_name());
+                            tri!(Err(err(kind::TYPE, m)));
+                        }
+                        _ => {}
+                    }
                 }
 
                 // ── 동시성·예외 ──
@@ -785,14 +834,7 @@ impl Vm {
             return ops::field(&self.stack[at], &site.name).map(|_| ());
         };
         if site.useless {
-            let name = &site.name;
-            return Err(err(
-                kind::VALUE,
-                format!(
-                    "x.{name}(...)의 결과가 버려짐 — {name}은(는) 새 값을 돌려줄 뿐 x를 바꾸지 않습니다. \
-                     x = x.{name}(...)처럼 대입하세요 (리스트 추가는 xs += [v])"
-                ),
-            ));
+            return Err(useless_call(&site.name));
         }
         if let Some(f) = self.fast[idx] {
             if let Some(v) = f(&self.stack[at..=at + argc]) {
@@ -964,13 +1006,20 @@ fn same_container(a: &VmValue, b: &VmValue) -> bool {
 
 fn extend_list(l: &mut VmValue, src: VmValue) -> Result<(), RuntimeError> {
     let VmValue::List(l) = l else { return Ok(()) };
+    // 빈 리스트에 통째로 붙이면 나눠 쓴다 (`[...xs]`, `f(...xs)`)
+    if let (true, VmValue::List(s)) = (l.is_empty(), &src) {
+        *l = s.clone();
+        return Ok(());
+    }
     let l = Arc::make_mut(l);
     match src {
         VmValue::List(s) => match Arc::try_unwrap(s) {
             Ok(mut s) => l.append(&mut s),
             Err(s) => l.extend(s.iter().cloned()),
         },
-        other => return Err(err(kind::TYPE, format!("펼치기(...): List 필요, {} 발견", other.type_name()))),
+        other => {
+            return Err(err(kind::TYPE, format!("펼치기(...): List 필요, {} 발견", other.type_name())));
+        }
     }
     Ok(())
 }
@@ -978,6 +1027,10 @@ fn extend_list(l: &mut VmValue, src: VmValue) -> Result<(), RuntimeError> {
 fn extend_map(m: &mut VmValue, src: VmValue) -> Result<(), RuntimeError> {
     let VmValue::Map(m) = m else { return Ok(()) };
     match src {
+        VmValue::Map(s) if m.is_empty() => {
+            *m = s;
+            Ok(())
+        }
         VmValue::Map(s) => {
             let m = Arc::make_mut(m);
             for (k, v) in s.iter() {
@@ -1043,16 +1096,80 @@ fn append_str(out: &mut String, v: VmValue) -> Result<(), RuntimeError> {
     Ok(())
 }
 
+#[inline]
 fn check_type(f: &CompiledFn, v: &VmValue, t: u16, what: u32) -> Result<(), RuntimeError> {
-    let Some(t) = f.types.get(t as usize) else { return Ok(()) };
-    if matches_type(v, *t) {
-        return Ok(());
+    match f.types.get(t as usize) {
+        Some(t) if !t.matches(v) => Err(type_mismatch(f, v, t, what)),
+        _ => Ok(()),
     }
+}
+
+#[cold]
+fn type_mismatch(f: &CompiledFn, v: &VmValue, t: &crate::types::Type, what: u32) -> RuntimeError {
     let what = match what.checked_sub(1).and_then(|i| f.consts.get(i as usize)) {
-        Some(w) => format!(" ({w})"),
-        None => String::new(),
+        Some(VmValue::Str(w)) => w.as_str(),
+        _ => "",
     };
-    Err(err(kind::TYPE, format!("타입 불일치: {} 기대, {} 받음{what}", t.name(), v.type_name())))
+    let text = match t.explain(v) {
+        Some(m) => crate::types::mismatch_text(&m, what),
+        None => format!("타입 불일치: {t} 기대 ({what})"),
+    };
+    err(kind::TYPE, text)
+}
+
+/// `x.f(...인자)`의 호출 대상과 첫 인자들: 맵의 필드 f면 그 값, 아니면 내장 함수 f와 x.
+fn load_method(x: VmValue, site: &crate::value::MethodSite) -> Result<(VmValue, Vec<VmValue>), RuntimeError> {
+    if let VmValue::Map(m) = &x {
+        if let Some(f) = m.get_str(&site.name) {
+            return Ok((f.clone(), Vec::new()));
+        }
+    }
+    match site.builtin {
+        Some(_) if site.useless => Err(useless_call(&site.name)),
+        Some(i) => Ok((VmValue::Builtin(i), vec![x])),
+        None => ops::field(&x, &site.name).map(|f| (f, Vec::new())),
+    }
+}
+
+#[cold]
+fn useless_call(name: &str) -> RuntimeError {
+    err(
+        kind::VALUE,
+        format!(
+            "x.{name}(...)의 결과가 버려짐 — {name}은(는) 새 값을 돌려줄 뿐 x를 바꾸지 않습니다. \
+             x = x.{name}(...)처럼 대입하세요 (리스트 추가는 xs += [v])"
+        ),
+    )
+}
+
+/// 이름 있는 인자를 모은다. 같은 이름이 두 번 오면 에러.
+fn merge_named(named: &mut VmValue, src: VmValue) -> Result<(), RuntimeError> {
+    if let (VmValue::Map(m), VmValue::Map(s)) = (&*named, &src) {
+        if let Some(k) = s.keys().find(|k| m.get_key(k).is_some()) {
+            return Err(err(kind::ARGUMENT, format!("이름 있는 인자 '{k}'이(가) 두 번 전달됨")));
+        }
+    }
+    extend_map(named, src)
+}
+
+fn map_rest(v: &VmValue, keys: &[VmValue]) -> Result<VmValue, RuntimeError> {
+    let VmValue::Map(m) = v else {
+        return Err(err(kind::TYPE, format!("맵 분해: Map 필요, {} 발견", v.type_name())));
+    };
+    let taken = keys.iter().map(to_key).collect::<Result<Vec<_>, _>>()?;
+    let mut out = crate::omap::OrderedMap::new();
+    for (k, x) in m.iter().filter(|(k, _)| !taken.contains(k)) {
+        out.insert_key(k.clone(), x.clone());
+    }
+    Ok(VmValue::map(out))
+}
+
+fn unpack_rest(v: &VmValue, n: usize) -> Result<(&[VmValue], VmValue), RuntimeError> {
+    match v {
+        VmValue::List(l) if l.len() >= n => Ok((&l[..n], VmValue::list(l[n..].to_vec()))),
+        VmValue::List(l) => Err(err(kind::VALUE, format!("분해: 원소 {n}개 이상 필요, {}개 있음", l.len()))),
+        other => Err(err(kind::TYPE, format!("분해: List 필요, {} 발견", other.type_name()))),
+    }
 }
 
 #[cold]

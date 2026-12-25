@@ -299,7 +299,7 @@ try {
     print(scores["영희"])
 } catch e {
     print(e.kind)          // key
-    print(e.message)       // 맵에 키 '영희' 없음 (없을 수 있으면 get(m, k, 기본값) 또는 has(m, k))
+    print(e.message)       // 맵에 키 '영희' 없음 (없을 수 있으면 m[k] ?? 기본값)
 }
 print(get(scores, "영희", 0))   // 0 — 없을 수 있는 키는 get으로
 ```

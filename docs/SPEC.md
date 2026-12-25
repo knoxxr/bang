@@ -1,7 +1,6 @@
 # Bang 언어 명세 (Language Specification)
 
-> **버전**: 0.1-draft  
-> **상태**: 점진적 확장 — Phase별로 섹션이 추가된다.
+> 구현과 같은 커밋에서 갱신되는 정본 명세. 괄호 안의 Phase 번호는 그 규칙이 들어온 시점이다(변경 기록은 CLAUDE.md).
 
 ---
 
@@ -19,8 +18,8 @@ Bang은 동적 타입 범용 프로그래밍 언어이다.
 동작하면 그 백엔드의 결함이다(지원하지 않는 기능은 조용히 무시하지 않고 명확한 에러를 내야 한다).
 
 **실험적 AOT (`bang compile`)** — 지원 범위: int/float/bool/nil/str, 산술·비교·논리, let/대입·복합 대입,
-if/while/return, 최상위 함수(재귀), 빌트인 `print str int float bool len abs sqrt floor ceil round pow
-min max(인자 2개) exit assert`. 그 밖(리스트·맵·spawn·클로저·for·try·타입 힌트·f-문자열 등)은 컴파일 에러다.
+if/while/return, 최상위 함수(재귀), 내장 함수 `print str int float bool len abs sqrt floor ceil round pow
+min max(인자 2개) exit assert`. 그 밖(리스트·맵·spawn·클로저·for·try·match·타입 표기·f-문자열 등)은 컴파일 에러다.
 지원 범위 안에서는 VM과 같은 결과를 낸다(Phase 58): 정수 오버플로·0 나누기·잘못된 변환은 에러로 종료(종료 코드 1),
 `/`는 float, Python 참거짓, float 표시, `len`은 문자 수. `tests/transpile_test.rs`의 VM↔AOT 동치 테스트가
 같은 프로그램 모음(36개, 에러 경우 13개 포함)을 두 엔진으로 실행해 표준 출력·종료 코드·**에러 출력**(메시지·
@@ -44,6 +43,8 @@ min max(인자 2개) exit assert`. 그 밖(리스트·맵·spawn·클로저·for
    여러 줄 가능 (중첩 없음) */
 ```
 
+`fn`·`type`·레코드 필드·매개변수 **바로 위 줄**의 `//` 주석은 그 선언의 설명으로도 쓰인다(`fn_info`·`schema`, 9.4).
+
 줄바꿈을 포함한 블록 주석은 줄바꿈 하나로 취급된다(문장 종결 규칙 유지). 닫히지 않은
 블록 주석은 렉서 에러다.
 
@@ -54,9 +55,12 @@ let   fn    if    else   while  for   in    return
 break continue
 and   or    not
 spawn parallel
-try   catch  throw
+match try   catch  throw
 true  false  nil
 ```
+
+`type`(최상위 `type 이름 = …`)과 `finally`(`}` 바로 뒤)는 그 자리에서만 특별하고, 다른 곳에서는 평범한 이름이다.
+필드 이름으로는 키워드도 쓸 수 있다(`x.match`, `{in: 1}`).
 
 `true`, `false`, `nil`은 키워드이자 리터럴 값이다.
 
@@ -81,10 +85,18 @@ channel  send  recv  close  wait  parallel_map
 | 리터럴 (int, float, string, true, false, nil) | ✅ |
 | 식별자 | ✅ |
 | `return`, `break`, `continue` | ✅ |
-| `)`, `]`, `}` | ✅ |
-| 연산자 (`+`, `-`, `*`, `/`, `%`, `=`, `+=` 등 복합 대입, 비교, 논리) | ❌ (다음 줄로 계속) |
+| `)`, `]`, `}`, `?`(타입 `T?`) | ✅ |
+| 연산자 (`+`, `-`, `*`, `/`, `%`, `=`, `+=` 등 복합 대입, 비교, 논리, `??`, `=>`, `|`) | ❌ (다음 줄로 계속) |
 | `(`, `[`, `{`, `,`, `:`, `.` | ❌ |
-| `let`, `fn`, `if`, `else`, `while`, `for`, `in`, `spawn`, `parallel` | ❌ |
+| `let`, `if`, `else`, `while`, `for`, `in`, `spawn`, `parallel`, `match` | ❌ |
+
+다음 줄이 `.` 또는 `?.`로 시작하면 줄바꿈은 문장을 끝내지 않는다 (Phase 68) — 메서드 사슬을 여러 줄로 쓸 수 있다.
+
+```bang
+let top = users
+    .filter(u => u.age >= 20)
+    .sort_by(u => -u.score)
+```
 
 ---
 
@@ -141,6 +153,9 @@ f-문자열·JSON이 모두 같다. int와 float을 눈으로 구별할 수 있�
 이미 있는 키에 다시 넣으면 값만 바뀌고 자리는 그대로다. `merge(a, b)`는 a의 순서 뒤에 b의 새 키가 붙는다.
 `==`는 순서와 무관하다(같은 키 집합 + 키별 같은 값). (v0.36.0까지는 키 정렬 순서였다.)
 
+**펼치기와 짧은 표기** (Phase 68): `[...a, 1, ...b]`는 리스트를, `{...defaults, port: 1}`는 맵을 이어 붙인 새 값이다
+(맵은 뒤에 나온 키가 이긴다). `{name, age}`는 `{name: name, age: age}`와 같고, `{[식]: 값}`은 계산한 키를 쓴다.
+
 **맵 키** (Phase 57): 키는 **str 또는 int**다. `1`과 `"1"`은 서로 다른 키다. 리터럴에도 정수 키를 쓸 수 있다
 (`{1: "일", -2: "마이너스"}`). 그 밖의 값(float·bool·nil·리스트 등)을 키로 쓰면 `type` 에러다 — 이전에는 무엇이든
 조용히 문자열로 바꿨다(`m[1]`이 `m["1"]`과 같았다). `keys()`·`for k in m`은 키를 원래 타입으로 돌려준다.
@@ -195,7 +210,25 @@ print(s.get())     // 1 — 독립된 객체가 필요하면 make()를 다시 �
 - 명시적으로 `nil`을 넘기면 기본값으로 바뀌지 않는다(생략과 구별).
 - 인자 수는 범위로 검사한다: 정적(리졸버) `인자 수 불일치: 함수는 1~3개를 ...`, 런타임
   `인자 개수 불일치: 1~3개 기대, 0개 전달`. spawn·parallel_map 호출에도 같은 규칙.
-- 키워드 인자(`f(b=1)`)·가변 인자는 없다.
+- 매개변수가 여러 줄이면 줄 끝의 콤마는 있어도 없어도 된다.
+
+**화살표 함수** (Phase 68): `x => x * 2`, `(a, b = 1) => a + b`, `() => now_ms()`. 본문이 식 하나면 그 값이 반환값이고,
+`=> { … }`는 블록이다(`return`으로 돌려준다). 맵을 돌려주려면 괄호로 감싼다: `x => ({id: x})`.
+`fn(x) { … }`와 같은 함수이고, 타입은 `(x: int) => x`처럼 괄호 안에 적는다(반환 타입은 `fn`으로만).
+
+**이름 있는 인자·나머지·펼치기** (Phase 68)
+
+```bang
+fn connect(host, port = 80, ...tags) { return [host, port, tags] }
+connect("a", port = 443)          // 이름으로: 순서와 상관없고, 위치 인자 뒤에 온다
+connect("a", 1, "x", "y")         // tags = ["x", "y"]
+connect(...["a", 1])              // 리스트 펼치기 = 위치 인자
+connect(...{port: 1, host: "a"})  // 맵 펼치기 = 이름 있는 인자
+```
+
+- 모르는 이름, 두 번 준 매개변수, 빠진 매개변수는 `argument` 에러다(호출 대상을 알면 실행 전에 알린다).
+- `...이름`은 마지막 매개변수로 하나만 둘 수 있고, 남은 위치 인자를 리스트로 받는다. 타입은 `...xs: list[int]`.
+- 내장 함수는 이름 있는 인자를 받지 않는다(순서대로 넘긴다). 펼치기는 어느 함수에나 쓸 수 있다.
 
 **메서드 문법** (Phase 47): `x.f(a, b)`에서 `f`가 빌트인 이름이면
 
@@ -237,10 +270,16 @@ statement      = let_stmt
                | return_stmt
                | break_stmt
                | continue_stmt
+               | try_stmt | throw_stmt
+               | type_decl                     (* 최상위에서만 *)
                | expr_stmt ;
 
 let_stmt       = "let" IDENT [ ":" type ] "=" expression NL
-               | "let" "[" IDENT { "," IDENT } "]" "=" expression NL ;   (* 분해 선언 *)
+               | "let" "[" names "]" "=" expression NL                    (* 리스트 분해 *)
+               | "let" "{" field { "," field } [ "," "..." IDENT ] "}" "=" expression NL ;   (* 맵 분해 *)
+names          = IDENT { "," IDENT } [ "," "..." IDENT ] ;
+field          = ( IDENT | STRING_LIT | INT_LIT ) [ ":" IDENT ] ;
+type_decl      = "type" IDENT "=" [ "|" ] type NL ;
 fn_decl        = "fn" IDENT "(" [ params ] ")" [ "->" type ] block ;
 if_stmt        = "if" expression block
                  { "else" "if" expression block }
@@ -250,21 +289,31 @@ for_stmt       = "for" IDENT { "," IDENT } "in" expression block ;
 return_stmt    = "return" [ expression ] NL ;
 break_stmt     = "break" NL ;
 continue_stmt  = "continue" NL ;
+try_stmt       = "try" block [ "catch" [ IDENT ] block ] [ "finally" block ] ;   (* 둘 중 하나는 필수 *)
+throw_stmt     = "throw" expression NL ;
 expr_stmt      = expression NL ;
 
 block          = "{" { statement } "}" ;
-params         = param { "," param } ;
+params         = param { "," param } [ "," "..." IDENT [ ":" type ] ] ;
 param          = IDENT [ ":" type ] [ "=" expression ] ;   (* 기본값은 뒤쪽에만 *)
+
+(* === 타입 === *)
+type           = type_atom { "|" type_atom } ;
+type_atom      = ( IDENT [ "." IDENT ] | "nil" | "fn" | "list" "[" type "]" | "map" "[" type "," type "]"
+                 | literal | "{" [ type_field { ( "," | NL ) type_field } ] "}" | "(" type ")" ) [ "?" ] ;
+type_field     = ( IDENT | STRING_LIT ) [ "?" ] ":" type ;
 
 (* === 식(Expression) — 우선순위 낮은 순 === *)
 expression     = assignment ;
 assignment     = target ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) assignment
-               | logic_or ;
+               | arrow | logic_or ;
+arrow          = ( IDENT | "(" [ params ] ")" ) "=>" ( expression | block ) ;
 target         = IDENT { "[" expression "]" | "." IDENT } ;
 logic_or       = logic_and { "or" logic_and } ;
 logic_and      = equality { "and" equality } ;
 equality       = comparison { ( "==" | "!=" ) comparison } ;
-comparison     = addition { ( "<" | "<=" | ">" | ">=" | "in" | "not" "in" ) addition } ;
+comparison     = coalesce { ( "<" | "<=" | ">" | ">=" | "in" | "not" "in" ) coalesce } ;
+coalesce       = addition [ "??" coalesce ] ;
 addition       = multiplication { ( "+" | "-" ) multiplication } ;
 multiplication = unary { ( "*" | "/" | "%" ) unary } ;
 unary          = ( "not" | "-" ) unary
@@ -273,7 +322,8 @@ postfix        = primary { call_or_index } ;
 call_or_index  = "(" [ arguments ] ")"    (* 함수 호출 *)
                | "[" expression "]"        (* 인덱싱 *)
                | "[" [ expression ] ":" [ expression ] "]"  (* 슬라이스 *)
-               | "." IDENT ;              (* 멤버 접근 *)
+               | "." IDENT                (* 멤버 접근 *)
+               | "?." IDENT | "?." "[" expression "]" ;   (* nil이면 nil *)
 
 primary        = INT_LIT | FLOAT_LIT | STRING_LIT
                | "true" | "false" | "nil"
@@ -284,17 +334,26 @@ primary        = INT_LIT | FLOAT_LIT | STRING_LIT
                | spawn_expr
                | lambda
                | if_expr
+               | match_expr
                | parallel_block ;
 
-list_literal   = "[" [ expression { "," expression } ] "]" ;
+list_literal   = "[" [ item { "," item } ] "]" ;
+item           = [ "..." ] expression ;
 map_literal    = "{" [ map_entry { "," map_entry } ] "}" ;
-map_entry      = expression ":" expression ;
+map_entry      = ( IDENT | STRING_LIT | INT_LIT | "[" expression "]" ) ":" expression
+               | IDENT | "..." expression ;
 spawn_expr     = "spawn" expression ;
 lambda         = "fn" "(" [ params ] ")" [ "->" type ] block ;
 if_expr        = "if" expression block "else" ( block | if_expr ) ;   (* 각 블록은 식으로 끝남 *)
 parallel_block = "parallel" block ;
+match_expr     = "match" expression "{" arm { ( "," | NL ) arm } "}" ;
+arm            = pattern [ "if" expression ] "=>" ( expression | block | return_stmt | throw_stmt | "break" | "continue" ) ;
+pattern        = pattern_atom { "|" pattern_atom } ;
+pattern_atom   = "_" | IDENT | literal | ( IDENT | "_" ) ":" type
+               | "[" [ pattern { "," pattern } ] [ "," "..." ( IDENT | "_" ) ] "]"
+               | "{" [ key [ ":" pattern ] { "," key [ ":" pattern ] } ] [ "," "..." IDENT ] "}" ;
 
-arguments      = expression { "," expression } ;
+arguments      = item { "," item } { "," IDENT "=" expression } ;
 
 (* === 토큰 === *)
 NL             = <자동 삽입 줄바꿈> ;
@@ -319,6 +378,37 @@ map["key"] = v   // 맵 키 대입
 **분해 선언** (Phase 47): `let [a, b] = expr`는 expr이 길이 2인 리스트일 때 a, b를 선언한다.
 길이가 다르거나 리스트가 아니면 런타임 에러(`분해: 값 2개 기대, 3개 발견`, `분해: List 필요, ...`).
 함수가 여러 값을 돌려줄 때 쓴다: `let [q, r] = divmod(a, b)`.
+
+리스트의 나머지는 `let [first, ...rest] = xs`로 받는다(원소가 모자라면 에러). **맵 분해** (Phase 68):
+`let {name, age: years, ...rest} = user`는 키 `name`·`age`를 읽어 `name`·`years`로 선언하고 남은 키를 `rest`에 담는다.
+없는 키는 읽기와 똑같이 `key` 에러다.
+
+**match** (Phase 68): 위에서부터 처음 맞는 갈래 하나를 실행한다. 식으로도 문장으로도 쓴다.
+
+```bang
+let text = match event {
+    {type: "click", pos: [x, y]} => f"({x}, {y})"
+    {type: "key", key} if len(key) == 1 => key
+    {type: "quit" | "exit"} => { save(); "끝" }      // 블록이면 마지막 식이 값
+    n: int | float => f"숫자 {n}"
+    [] => "빈 목록"
+    [first, ...rest] => f"{first} 외 {len(rest)}개"
+    nil => return nil                                // return·throw·break·continue도 올 수 있다
+    _ => "모름"
+}
+```
+
+| 패턴 | 맞는 값 |
+|------|---------|
+| `_` / `이름` | 무엇이든 (이름은 값을 담는다 — 바깥의 같은 이름 변수와 비교하지 **않는다**) |
+| `3` `"a"` `true` `nil` `-1` | 그 값 (`==`) |
+| `이름: 타입`, `_: 타입` | 9장의 타입에 맞는 값 |
+| `[p, q]`, `[p, ...rest]` | 길이와 원소가 맞는 리스트 |
+| `{k: p, name, ...rest}` | 그 키들이 있고 안쪽이 맞는 맵. **다른 키가 더 있어도 맞는다** (`{}`는 모든 맵) |
+| `p \| q` | 둘 중 하나 (양쪽이 이름을 담지 않을 때) |
+
+패턴 뒤 `if 조건`은 그 조건까지 참이어야 맞는다. 어느 갈래에도 맞지 않으면 `value` 에러다. 이름은 갈래 안에서만 산다.
+타입을 아는 값이면 `bang check`가 빠진 갈래를 알려 준다(9.3).
 
 **if 식** (Phase 47): 표현식 자리의 `if c { a } else { b }`는 값을 낸다. 각 갈래의 **마지막 문장이
 식**이어야 하며 그 값이 결과다(앞 문장은 자유). `else`는 필수이고 `else if` 체인을 쓸 수 있다.
@@ -363,10 +453,21 @@ cfg.db.port = 5432 // 맵 필드 경로
 | 3 | `and` | 좌→우 | 논리곱 (단락 평가) |
 | 4 | `==`  `!=` | 좌→우 | 동등 비교 (아래 참고) |
 | 5 | `<`  `<=`  `>`  `>=`  `in`  `not in` | 좌→우 | 순서 비교, 포함 검사 |
-| 6 | `+`  `-` | 좌→우 | 덧셈, 뺄셈, 문자열 연결 |
-| 7 | `*`  `/`  `%` | 좌→우 | 곱셈, 나눗셈, 나머지 |
-| 8 | `-` (단항)  `not` | 우→좌 | 산술 부정, 논리 부정 |
-| 9 (최고) | `()`  `[]`  `[:]`  `.` | 좌→우 | 호출, 인덱싱, 슬라이스, 멤버 |
+| 6 | `??` | 우→좌 | nil이면 오른쪽 |
+| 7 | `+`  `-` | 좌→우 | 덧셈, 뺄셈, 문자열 연결 |
+| 8 | `*`  `/`  `%` | 좌→우 | 곱셈, 나눗셈, 나머지 |
+| 9 | `-` (단항)  `not` | 우→좌 | 산술 부정, 논리 부정 |
+| 10 (최고) | `()`  `[]`  `[:]`  `.`  `?.` | 좌→우 | 호출, 인덱싱, 슬라이스, 멤버 |
+
+**없을 수 있는 값** (Phase 68)
+
+- `a ?? b`: a가 `nil`이면 b, 아니면 a. b는 필요할 때만 계산한다. `or`와 달리 `0`·`""`·`false`는 그대로 둔다.
+- `m.k ?? d`, `m[k] ?? d`, `xs[i] ?? d`: 왼쪽이 **필드나 인덱스 읽기**면 없는 키·범위 밖 인덱스도 `nil`로 본다
+  (`get(m, k, d)`와 같은 뜻의 짧은 표기). 마지막 한 단계에만 그렇다 — `m.a.b ?? d`에서 `a`가 없으면 에러다.
+- `x?.k`, `x?.[i]`: x가 `nil`이거나 그 키·인덱스가 없으면 `nil`. `x?.f(…)`는 x가 `nil`이면 인자를 계산하지 않고 `nil`이다.
+  여러 단계는 단계마다 붙인다: `cfg?.db?.host ?? "localhost"`.
+- 대입의 왼쪽에는 `?.`를 쓸 수 없다. `??`는 `+`보다 약하고 비교보다 강하다: `n ?? 0 > 3`은 `(n ?? 0) > 3`,
+  `(n ?? 1) + 2`는 괄호가 필요하다.
 
 **동등 비교 `==`**: 값은 구조로 비교한다 — int/float는 수치(`1 == 1.0`), str·bytes는 내용,
 list는 원소별, **map은 키 집합과 키별 값**(Phase 49 이전에는 맵 비교가 항상 false였던 결함 수정).
@@ -606,7 +707,7 @@ spawn한 작업 안에서 난 에러는 결과를 꺼낸 줄이 아니라 **작�
 에러는 위치 하나로 충분하므로 붙이지 않고, 아주 깊은 재귀는 가운데를 줄인다.
 
 ```
-[2:12] 런타임 오류: 맵에 키 'name' 없음 (없을 수 있으면 get(m, k, 기본값) 또는 has(m, k))
+[2:12] 런타임 오류: 맵에 키 'name' 없음 (없을 수 있으면 m[k] ?? 기본값)
   |
   2 |     return m.name
   |            ^
@@ -635,6 +736,12 @@ try {
 throw <식>
 ```
 
+`catch { … }`처럼 이름은 생략할 수 있고, 뒤에 `finally { … }`를 붙일 수 있다(`catch` 없이 `try … finally …`도 된다).
+
+**finally** (Phase 68): try를 **어떻게 떠나든** — 정상으로 끝나든, 에러가 나든, `return`·`break`·`continue`로 나가든 —
+마지막에 한 번 실행한다. `return 식`의 값은 finally보다 먼저 정해진다. finally 안에서 `return`·`throw`·`break`하면
+그것이 앞의 결과(날아가던 에러 포함)를 대신한다. `exit()`는 finally를 실행하지 않는다.
+
 규칙:
 - `throw <식>`은 임의의 값(문자열·맵·숫자 등)을 예외로 던진다. 현재 함수에서
   즉시 빠져나와 가장 가까운 바깥 `try`의 `catch`로 전파된다. 호출 스택을 가로질러
@@ -653,7 +760,6 @@ throw <식>
   `throw`하면 더 바깥의 `try`로 전파된다(re-throw).
 - 잡히지 않은 예외는 프로그램을 비정상 종료시킨다("잡히지 않은 예외: …").
 - `try` 본문 안에서의 `return`/`break`/`continue`는 핸들러를 올바르게 정리한다.
-- 실험적 AOT 컴파일(`bang compile`)은 지원하지 않는다(컴파일 에러).
 
 ```
 fn parse_int(s) {
@@ -740,44 +846,85 @@ try {
 | `hint` | 힌트 문자열 또는 `null` |
 | `trace` | 런타임 오류의 호출 경로 `[{"func","file","line","col"}]` (안쪽부터). 함수 안에서 난 오류에만 있다 (Phase 67) |
 
-## 9. 선택적 타입 힌트 (Gradual Typing)
+## 9. 타입 (Gradual Typing)
 
-변수·파라미터·반환값에 선택적으로 타입을 표기할 수 있다. 표기는 **점진적(gradual)**
-이어서 생략 가능하며, 표기된 경곗값은 **런타임에 검증**된다.
+변수·매개변수·반환값에 타입을 적을 수 있다. 적지 않아도 되고(점진적), 적은 곳은 **실행 전**(`bang check`)과
+**실행 중** 두 번 검사한다. 타입은 값의 모양을 말할 뿐 값을 바꾸지 않는다 — 변환도, 태그도 붙지 않는다.
 
-```
-let <이름>: <타입> = <식>
-fn <이름>(<p1>: <타입>, <p2>: <타입>) -> <타입> { ... }
-```
+### 9.1 타입 표기 (Phase 68)
 
-타입 이름: `int` `float` `bool` `str` `bytes` `nil` `list` `map` `fn` `any`
-(타입 이름은 키워드가 아니라 타입 위치에서만 의미를 갖는 식별자다.)
+| 표기 | 뜻 |
+|------|------|
+| `int` `float` `bool` `str` `bytes` `nil` `list` `map` `fn` `any` | 기본 타입. `float` 자리에는 int도 올 수 있다(값은 int 그대로) |
+| `list[T]`, `map[K, V]` | 원소·키·값의 타입까지. K는 `str` 또는 `int` |
+| `{name: str, age?: int}` | 레코드: 이 필드들을 가진 맵. `?`가 붙은 필드는 없어도 된다 |
+| `A \| B` | 둘 중 하나. 여러 줄로 쓸 때는 줄 앞에 `\|`를 둔다 |
+| `T?` | `T \| nil` |
+| `"admin"`, `3`, `true` | 그 값 하나 (리터럴 타입) — 합집합으로 묶으면 열거형이 된다 |
+| `User`, `models.User` | `type`으로 선언한 이름, import한 모듈의 타입 |
 
-규칙:
-- 힌트가 있으면 값이 바인딩/전달/반환되는 시점에 타입을 검사하고, 불일치 시
-  런타임 에러를 낸다. 이 에러는 `try`/`catch`로 잡을 수 있다.
-- `any`는 모든 타입을 허용한다(검사 통과).
-- 힌트가 없는 변수·파라미터·반환은 검사하지 않는다(완전 동적).
-- 검사 대상: 타입이 표기된 `let`의 값, 표기된 파라미터(함수 진입 시),
-  표기된 반환 타입(명시적 `return`의 값). 값이 Future면 해소 후 검사한다.
-- 실험적 AOT 컴파일(`bang compile`)은 타입 힌트를 지원하지 않으며, 힌트가 있으면 컴파일 에러를 낸다
-  (무시하면 VM과 결과가 달라지므로).
-- 정적 검사: `bang check`는 실행 전에 타입 힌트를 정적 분석한다. 동적 언어이므로
-  **둘 다 구체 타입이고 서로 다른, 확실한 충돌만** 보고하고(let·함수 인자·반환값),
-  미지(any/추론 불가) 타입은 통과시켜 거짓 양성을 피한다.
-
-```
-fn area(w: int, h: int) -> int {
-    return w * h
+```bang
+type User = {
+    // 화면에 보이는 이름
+    name: str
+    age?: int
+    role: "admin" | "user"
 }
-print(area(3, 4))        // 12
+type Shape =
+    | {kind: "circle", r: float}
+    | {kind: "rect", w: float, h: float}
+type Tree = {value: int, kids: list[Tree]}   // 자기 자신을 가리킬 수 있다
 
-try {
-    let n: int = "oops"  // 타입 불일치 → 런타임 에러
-} catch e {
-    print(e.message)     // "타입 불일치: int 기대, Str 받음" (e.kind == "type")
-}
+fn greet(u: User) -> str { return f"안녕, {u.name}" }
+let teams: map[str, list[User]] = {}
 ```
+
+- `type`은 파일 최상위에서만 선언한다. 순서와 상관없이 서로를 가리킬 수 있다. `type`은 이 자리에서만 특별한
+  단어다 — 내장 함수 `type(x)`는 그대로 쓴다.
+- 레코드는 **적힌 필드만 본다**: 맵에 다른 키가 더 있어도 맞는다(구조적 타입). 단, `bang check`는 리터럴에 적은
+  낯선 필드가 빠진 필드의 오타로 보이면 알려 준다.
+- 바로 위에 `//` 주석을 달면 그 선언의 설명이 된다(9.4에서 쓴다).
+- 다른 모듈의 타입은 `let m = import("models")` 다음에 `m.User`로 쓴다.
+- 선언한 이름은 값이기도 하다(`type(User)` → `"Type"`). `schema`·`validate`에 넘기고, 다른 작업·모듈로 전달할 수 있다.
+
+### 9.2 언제 검사하는가
+
+- 표기한 `let`, **그 변수에 다시 대입할 때마다**(`x = v`, `x += v`), 표기한 변수 안쪽의 대입(`xs[0] = v`, `u.age = v`),
+  매개변수(함수에 들어올 때, 기본값 포함), 반환값(`return` 없이 끝나 `nil`이 되는 경우 포함).
+  값이 Future면 기다린 뒤 검사한다. (Phase 68 — 이전에는 다시 대입할 때 검사하지 않았다.)
+- 맞지 않으면 `type` 에러다. 메시지는 **어디가** 틀렸는지 경로로 말한다:
+  `타입 불일치: int 기대, Str 받음 (user.age)`, `타입 불일치: 필드 'name'(str) 없음 (team.members[2])`.
+- 컨테이너를 검사하는 비용은 원소 수에 비례한다. `xs += [v]`나 `xs[i] = v`처럼 한 원소만 바꾸는 갱신은 그 원소만 검사한다.
+- 실험적 AOT 컴파일(`bang compile`)은 타입 표기를 지원하지 않으며 컴파일 에러를 낸다.
+
+### 9.3 정적 검사 (`bang check`)
+
+실행하지 않고 **확실한 잘못만** 보고한다. 타입을 모르는 값(표기 없는 매개변수 등)은 통과시켜 거짓 경보를 내지 않는다.
+
+- 대입·인자·기본값·반환값의 타입 충돌, `return` 없이 끝나는 길, 레코드에 없는 필드(`u.nmae` → "'name'을(를) 쓰려던 것 아닌가요?")
+- `match`가 합집합·불리언의 모든 경우를 다루지 않음, 절대 맞을 수 없는 패턴
+
+`bang run`은 타입 오류로 실행을 막지 않는다 — 실행 중 검사가 같은 규칙을 지킨다.
+
+### 9.4 타입을 데이터로: `schema` · `validate` · `fn_info`
+
+```bang
+let user = validate(User, json_parse(body))   // 맞으면 값 그대로, 아니면 type 에러(경로 포함)
+let s = schema(User)                          // JSON Schema (맵)
+
+// 두 도시의 거리를 km로 구한다
+fn distance(
+    // 출발 도시 이름
+    from: str,
+    to: str,
+    unit: "km" | "mi" = "km",
+) -> float { ... }
+let info = fn_info(distance)   // {name, doc, params: <JSON Schema>, returns: <JSON Schema>}
+```
+
+- `schema(T)`의 레코드에는 `additionalProperties: false`가 붙는다 — 값을 **만드는** 쪽(LLM의 구조화 출력 등)에는
+  적힌 필드만 요구하고, **받는** 쪽(`validate`)은 더 있는 필드를 허용한다. 자기 자신을 가리키는 타입은 `$defs`/`$ref`로 쓴다.
+- `fn_info(f)`는 함수 위 주석을 설명으로, 매개변수 타입·주석·상수 기본값을 스키마로 돌려준다. LLM 도구 정의에 그대로 쓸 수 있다.
 
 ---
 

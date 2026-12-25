@@ -337,6 +337,16 @@ pub enum Op {
         dst: u16,
         base: u16,
     },
+    /// 펼친 인자가 있는 메서드 호출 준비: R[base]=x → R[base]=부를 것, R[base+1]=지금까지의 인자 리스트
+    LoadMethod {
+        base: u16,
+        site: u32,
+    },
+    /// `...R[src]`를 인자에 더한다: 리스트면 R[args] 뒤에, 맵이면 이름 있는 인자로 R[args+1]에
+    ArgExtend {
+        args: u16,
+        src: u16,
+    },
     Closure {
         dst: u16,
         k: u32,
@@ -401,6 +411,20 @@ pub enum Op {
         obj: u16,
         k: u16,
     },
+    /// 없는 키·범위 밖이면 nil인 읽기 (`?.`, `??`의 왼쪽). nil_ok면 대상이 nil이어도 nil
+    IndexOpt {
+        dst: u16,
+        obj: u16,
+        key: u16,
+        nil_ok: bool,
+    },
+    /// 맵 R[src]에서 키 R[base..base+n]을 뺀 나머지 (`{a, ...rest}`)
+    MapRest {
+        dst: u16,
+        src: u16,
+        base: u16,
+        n: u16,
+    },
     /// R[base], R[base+1] = 경계 (nil = 생략)
     Slice {
         dst: u16,
@@ -439,6 +463,12 @@ pub enum Op {
     },
     /// 리스트 분해 → R[base..base+n]
     Unpack {
+        src: u16,
+        base: u16,
+        n: u16,
+    },
+    /// 앞의 n개 → R[base..base+n], 나머지 리스트 → R[base+n]
+    UnpackRest {
         src: u16,
         base: u16,
         n: u16,
@@ -495,6 +525,12 @@ pub enum Op {
         dst: u16,
         a: u16,
         t: u16,
+    },
+
+    /// 상수 k의 빈 타입 정의(`모듈.이름`)를 R[src]의 타입으로 채운다
+    BindType {
+        src: u16,
+        k: u32,
     },
 
     // ── 동시성·예외 ──

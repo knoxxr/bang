@@ -6,7 +6,6 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use crate::ast::TypeAnn;
 use crate::lexer::token::Span;
 use crate::omap::{Key, OrderedMap};
 use crate::op::{Arith, Cmp, PathOp};
@@ -157,6 +156,7 @@ pub(crate) fn vm_eq(l: &VmValue, r: &VmValue) -> bool {
         (VmValue::Future(a), VmValue::Future(b)) => Arc::ptr_eq(a, b),
         (VmValue::TcpListener(a), VmValue::TcpListener(b)) => Arc::ptr_eq(a, b),
         (VmValue::TcpConn(a), VmValue::TcpConn(b)) => Arc::ptr_eq(a, b),
+        (VmValue::Type(a), VmValue::Type(b)) => Arc::ptr_eq(a, b),
         _ => false,
     }
 }
@@ -228,7 +228,7 @@ pub(crate) fn map_lookup<'a>(m: &'a OrderedMap<VmValue>, key: &VmValue) -> Res<O
 /// 없는 맵 키 읽기.
 #[cold]
 fn missing_key(key: &dyn std::fmt::Display) -> RuntimeError {
-    err(kind::KEY, format!("맵에 키 '{key}' 없음 (없을 수 있으면 get(m, k, 기본값) 또는 has(m, k))"))
+    err(kind::KEY, format!("맵에 키 '{key}' 없음 (없을 수 있으면 m[k] ?? 기본값)"))
 }
 
 fn position(what: &str, len: usize, i: i64) -> Res<usize> {
@@ -247,6 +247,23 @@ pub(crate) fn index(obj: &VmValue, key: &VmValue) -> Res<VmValue> {
         (VmValue::Str(s), VmValue::Int(i)) => Ok(char_value(s.char_at(position("문자열 인덱스", s.char_len(), *i)?))),
         (VmValue::Bytes(b), VmValue::Int(i)) => Ok(VmValue::Int(b[position("바이트 인덱스", b.len(), *i)?] as i64)),
         _ => Err(err(kind::TYPE, format!("인덱스: {} [{}] 지원 안 됨", obj.type_name(), key.type_name()))),
+    }
+}
+
+/// 없는 키·범위 밖이면 nil인 읽기 (`?.`, `??`). 대상의 종류가 맞지 않으면 여전히 에러다.
+pub(crate) fn index_opt(obj: &VmValue, key: &VmValue, nil_ok: bool) -> Res<VmValue> {
+    match (obj, key) {
+        (VmValue::Nil, _) if nil_ok => Ok(VmValue::Nil),
+        (VmValue::Map(m), _) => Ok(map_lookup(m, key)?.cloned().unwrap_or(VmValue::Nil)),
+        // 이름 붙은 필드는 맵에만 있다: 다른 값에는 "없는 필드"다 (`e?.message` — throw한 값이 문자열일 수도 있다)
+        (_, VmValue::Str(_)) if nil_ok => Ok(VmValue::Nil),
+        (VmValue::Nil, _) => {
+            Err(err(kind::TYPE, format!("nil에서 '{key}'을(를) 읽음 — nil일 수 있으면 `?.`를 쓰세요")))
+        }
+        _ => match index(obj, key) {
+            Err(e) if e.kind == kind::INDEX => Ok(VmValue::Nil),
+            r => r,
+        },
     }
 }
 
@@ -502,21 +519,6 @@ pub(crate) fn rethrown_error(v: &VmValue) -> Option<RuntimeError> {
 // ============================================================================
 // 타입 검사
 // ============================================================================
-
-pub(crate) fn matches_type(v: &VmValue, t: TypeAnn) -> bool {
-    match t {
-        TypeAnn::Int => matches!(v, VmValue::Int(_)),
-        TypeAnn::Float => matches!(v, VmValue::Float(_)),
-        TypeAnn::Bool => matches!(v, VmValue::Bool(_)),
-        TypeAnn::Str => matches!(v, VmValue::Str(_)),
-        TypeAnn::Nil => matches!(v, VmValue::Nil),
-        TypeAnn::List => matches!(v, VmValue::List(_)),
-        TypeAnn::Map => matches!(v, VmValue::Map(_)),
-        TypeAnn::Fn => matches!(v, VmValue::Closure(_) | VmValue::Function(_) | VmValue::Builtin(_)),
-        TypeAnn::Any => true,
-        TypeAnn::Bytes => matches!(v, VmValue::Bytes(_)),
-    }
-}
 
 // ============================================================================
 // 빌트인 인자 검사

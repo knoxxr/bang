@@ -27,5 +27,6 @@ pub mod stack;
 pub mod stdlib;
 pub mod task;
 pub mod typeck;
+pub mod types;
 pub mod value;
 pub mod vm;

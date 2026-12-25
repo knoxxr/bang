@@ -68,6 +68,7 @@ pub enum TokenKind {
     Try,
     Catch,
     Throw,
+    Match,
 
     // === 연산자 ===
     Plus,      // +
@@ -88,6 +89,12 @@ pub enum TokenKind {
     StarEq,    // *=
     SlashEq,   // /=
     PercentEq, // %=
+    FatArrow,  // =>
+    Question,  // ?   (타입 `T?`, 선택 필드 `이름?:`)
+    QDot,      // ?.
+    QQ,        // ??
+    Pipe,      // |   (타입 합집합, 패턴 갈래)
+    Ellipsis,  // ...
 
     // === 구두점 ===
     LParen,   // (
@@ -127,11 +134,41 @@ impl TokenKind {
             "try" => Some(TokenKind::Try),
             "catch" => Some(TokenKind::Catch),
             "throw" => Some(TokenKind::Throw),
+            "match" => Some(TokenKind::Match),
             "true" => Some(TokenKind::True),
             "false" => Some(TokenKind::False),
             "nil" => Some(TokenKind::Nil),
             _ => None,
         }
+    }
+
+    /// 키워드면 그 철자 — `m.match`, `{in: 1}`처럼 이름 자리에 온 키워드를 이름으로 받을 때 쓴다.
+    pub fn keyword(&self) -> Option<&'static str> {
+        Some(match self {
+            TokenKind::Let => "let",
+            TokenKind::Fn => "fn",
+            TokenKind::If => "if",
+            TokenKind::Else => "else",
+            TokenKind::While => "while",
+            TokenKind::For => "for",
+            TokenKind::In => "in",
+            TokenKind::Return => "return",
+            TokenKind::Spawn => "spawn",
+            TokenKind::Parallel => "parallel",
+            TokenKind::And => "and",
+            TokenKind::Or => "or",
+            TokenKind::Not => "not",
+            TokenKind::Break => "break",
+            TokenKind::Continue => "continue",
+            TokenKind::Try => "try",
+            TokenKind::Catch => "catch",
+            TokenKind::Throw => "throw",
+            TokenKind::Match => "match",
+            TokenKind::True => "true",
+            TokenKind::False => "false",
+            TokenKind::Nil => "nil",
+            _ => return None,
+        })
     }
 }
 
@@ -164,6 +201,13 @@ impl fmt::Display for TokenKind {
             TokenKind::Try => write!(f, "Try"),
             TokenKind::Catch => write!(f, "Catch"),
             TokenKind::Throw => write!(f, "Throw"),
+            TokenKind::Match => write!(f, "Match"),
+            TokenKind::FatArrow => write!(f, "=>"),
+            TokenKind::Question => write!(f, "?"),
+            TokenKind::QDot => write!(f, "?."),
+            TokenKind::QQ => write!(f, "??"),
+            TokenKind::Pipe => write!(f, "|"),
+            TokenKind::Ellipsis => write!(f, "..."),
             TokenKind::Plus => write!(f, "+"),
             TokenKind::Minus => write!(f, "-"),
             TokenKind::Arrow => write!(f, "->"),
@@ -202,11 +246,13 @@ impl fmt::Display for TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
+    /// 바로 윗줄(들)에 홀로 있는 `//` 주석 — 함수·타입·필드·매개변수의 설명이 된다 (Phase 68)
+    pub doc: Option<Box<str>>,
 }
 
 impl Token {
     pub fn new(kind: TokenKind, span: Span) -> Self {
-        Self { kind, span }
+        Self { kind, span, doc: None }
     }
 }
 

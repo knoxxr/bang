@@ -215,6 +215,9 @@ pub fn hint_for(stage: &str, message: &str, line: &str) -> Option<&'static str> 
         if message.contains("'remove'") {
             return Some("리스트에서 빼려면 슬라이스로 새 리스트를 만드세요: `xs = xs[:-1]`");
         }
+        if message.starts_with("필드 접근: Nil") {
+            return Some("nil일 수 있는 값은 `x?.이름`으로 읽고 `?? 기본값`을 붙이세요");
+        }
         return None;
     }
     let code = code_only(line);
@@ -238,8 +241,20 @@ pub fn hint_for(stage: &str, message: &str, line: &str) -> Option<&'static str> 
     if starts("class") {
         return Some("클래스는 없습니다 — 상태를 붙잡은 클로저들을 맵에 담아 객체를 만듭니다 (`return {\"get\": fn() { return n }}`)");
     }
+    if starts("struct") || starts("interface") || starts("enum") || starts("dataclass") {
+        return Some("자료의 모양은 `type User = {name: str, age?: int}`, 여러 경우는 `type T = A | B`로 적습니다");
+    }
+    if starts("switch") || starts("case") {
+        return Some("여러 갈래는 `match 값 { 패턴 => 결과 }`로 나눕니다 (fallthrough·break 없음, 나머지는 `_ =>`)");
+    }
+    if has("async") || has("await") {
+        return Some("async/await는 없습니다 — 동시에 실행하려면 `spawn f(x)`, 결과는 쓸 때 저절로 기다립니다");
+    }
+    if ws.len() > 1 && ws[1] == "match" && (starts("let") || starts("fn") || starts("for")) {
+        return Some("`match`는 키워드라 이름으로 쓸 수 없습니다 (필드 이름 `x.match`는 됩니다)");
+    }
     if has("lambda") {
-        return Some("익명 함수는 `fn(x) { return x * 2 }`");
+        return Some("익명 함수는 `x => x * 2` 또는 `fn(x) { return x * 2 }`");
     }
     if has("except") {
         return Some("`except` 대신 `catch e { ... }` — `try { ... } catch e { ... }`");
@@ -284,6 +299,12 @@ pub fn hint_for(stage: &str, message: &str, line: &str) -> Option<&'static str> 
     if ws.iter().skip(1).any(|w| *w == "if") && has("else") && !code.contains("else if") && !code.contains('{') {
         return Some("조건식은 `if 조건 { 값1 } else { 값2 }` (Python의 `a if c else b` 순서가 아님)");
     }
+    if code.contains(" ? ") && code.contains(" : ") {
+        return Some("조건식은 `if 조건 { 값1 } else { 값2 }`");
+    }
+    if code.split("=> {").nth(1).is_some_and(|rest| rest.contains(':') && !rest.contains("=>")) {
+        return Some("맵을 돌려주는 화살표 함수·갈래는 괄호로 감쌉니다: `x => ({a: x})` — `=> {`는 블록입니다");
+    }
     if code.contains(".append(") {
         return Some("리스트에 추가는 `xs += [v]`");
     }
@@ -311,6 +332,12 @@ mod tests {
         assert!(h("let z = 1;").unwrap().contains("세미콜론"));
         assert!(h("import json").unwrap().contains("import(\""));
         assert!(h("print(2 ** 3)").unwrap().contains("pow"));
+        assert!(h("switch (x) {").unwrap().contains("match"));
+        assert!(h("struct User {").unwrap().contains("type User"));
+        assert!(h("let r = await f()").unwrap().contains("spawn"));
+        assert!(h("let v = ok ? 1 : 2").unwrap().contains("if 조건"));
+        assert!(h("let f = x => {a: x}").unwrap().contains("({a: x})"));
+        assert!(h("let match = 1").unwrap().contains("키워드"));
         assert!(h("for i in range(3):").unwrap().contains("{ }"));
         assert!(h("print(a if c else b)").unwrap().contains("조건식"));
         assert!(h("try {} except e {}").unwrap().contains("catch"));

@@ -6,6 +6,8 @@ use crate::ast::*;
 pub enum Node<'a> {
     Expr(&'a Expr),
     Stmt(&'a Stmt),
+    /// 타입 표기 (안의 이름은 실행 중에 읽는 변수일 수 있다)
+    Type(&'a TypeExpr),
 }
 
 /// 바로 아래 자식 노드들을 소스 순서대로 방문한다.
@@ -13,9 +15,42 @@ pub fn children<'a>(n: Node<'a>, f: &mut dyn FnMut(Node<'a>)) {
     fn block<'a>(b: &'a Block, f: &mut dyn FnMut(Node<'a>)) {
         b.stmts.iter().for_each(|s| f(Node::Stmt(s)));
     }
+    fn key<'a>(k: &'a MapKey, f: &mut dyn FnMut(Node<'a>)) {
+        if let MapKey::Computed(e) = k {
+            f(Node::Expr(e));
+        }
+    }
+    fn pattern<'a>(p: &'a Pattern, f: &mut dyn FnMut(Node<'a>)) {
+        match &p.kind {
+            PatternKind::Wild | PatternKind::Bind(_) | PatternKind::Lit(_) => {}
+            PatternKind::Typed(_, t) => f(Node::Type(t)),
+            PatternKind::List { items, .. } => items.iter().for_each(|x| pattern(x, f)),
+            PatternKind::Map { entries, .. } => entries.iter().for_each(|(_, x)| pattern(x, f)),
+            PatternKind::Or(ps) => ps.iter().for_each(|x| pattern(x, f)),
+        }
+    }
     match n {
+        Node::Type(t) => match &t.kind {
+            TypeKind::List(t) => f(Node::Type(t)),
+            TypeKind::Map(k, v) => {
+                f(Node::Type(k));
+                f(Node::Type(v));
+            }
+            TypeKind::Union(ts) => ts.iter().for_each(|t| f(Node::Type(t))),
+            TypeKind::Record(fs) => fs.iter().for_each(|x| f(Node::Type(&x.ty))),
+            TypeKind::Prim(_) | TypeKind::Lit(_) | TypeKind::Name(_) | TypeKind::Member(..) => {}
+        },
         Node::Stmt(s) => match &s.kind {
-            StmtKind::Let { value, .. } | StmtKind::LetUnpack { value, .. } => f(Node::Expr(value)),
+            StmtKind::Let { value, ty, .. } => {
+                ty.iter().for_each(|t| f(Node::Type(t)));
+                f(Node::Expr(value));
+            }
+            StmtKind::LetUnpack { value, .. } => f(Node::Expr(value)),
+            StmtKind::LetFields { fields, value, .. } => {
+                fields.iter().for_each(|(k, _)| key(k, f));
+                f(Node::Expr(value));
+            }
+            StmtKind::TypeDecl { ty, .. } => f(Node::Type(ty)),
             StmtKind::Expr(e) | StmtKind::Throw(e) | StmtKind::Return(Some(e)) => f(Node::Expr(e)),
             StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
             StmtKind::If { cond, then, else_ } => {
@@ -34,9 +69,14 @@ pub fn children<'a>(n: Node<'a>, f: &mut dyn FnMut(Node<'a>)) {
                 block(body, f);
             }
             StmtKind::Block(b) | StmtKind::Parallel(b) => block(b, f),
-            StmtKind::Try { body, handler, .. } => {
+            StmtKind::Try { body, catch, finally } => {
                 block(body, f);
-                block(handler, f);
+                if let Some((_, b)) = catch {
+                    block(b, f);
+                }
+                if let Some(b) = finally {
+                    block(b, f);
+                }
             }
         },
         Node::Expr(e) => match &e.kind {
@@ -47,8 +87,20 @@ pub fn children<'a>(n: Node<'a>, f: &mut dyn FnMut(Node<'a>)) {
             | ExprKind::Nil
             | ExprKind::Ident(_) => {}
             ExprKind::List(items) => items.iter().for_each(|x| f(Node::Expr(x))),
-            ExprKind::Map(entries) => entries.iter().for_each(|(_, x)| f(Node::Expr(x))),
-            ExprKind::Unary { expr, .. } | ExprKind::Spawn(expr) => f(Node::Expr(expr)),
+            ExprKind::Map(entries) => entries.iter().for_each(|(k, x)| {
+                key(k, f);
+                f(Node::Expr(x));
+            }),
+            ExprKind::Unary { expr, .. } | ExprKind::Spawn(expr) | ExprKind::Spread(expr) => f(Node::Expr(expr)),
+            ExprKind::NamedArg { value, .. } => f(Node::Expr(value)),
+            ExprKind::Match { subject, arms } => {
+                f(Node::Expr(subject));
+                for a in arms {
+                    pattern(&a.pattern, f);
+                    a.guard.iter().for_each(|g| f(Node::Expr(g)));
+                    block(&a.body, f);
+                }
+            }
             ExprKind::Binary { left, right, .. } => {
                 f(Node::Expr(left));
                 f(Node::Expr(right));
@@ -57,11 +109,11 @@ pub fn children<'a>(n: Node<'a>, f: &mut dyn FnMut(Node<'a>)) {
                 f(Node::Expr(callee));
                 args.iter().for_each(|x| f(Node::Expr(x)));
             }
-            ExprKind::Index { target, index } => {
+            ExprKind::Index { target, index } | ExprKind::OptIndex { target, index } => {
                 f(Node::Expr(target));
                 f(Node::Expr(index));
             }
-            ExprKind::Field { target, .. } => f(Node::Expr(target)),
+            ExprKind::Field { target, .. } | ExprKind::OptField { target, .. } => f(Node::Expr(target)),
             ExprKind::FString(parts) => {
                 for p in parts {
                     if let FStringPart::Expr(x, _) = p {
@@ -78,7 +130,10 @@ pub fn children<'a>(n: Node<'a>, f: &mut dyn FnMut(Node<'a>)) {
                 f(Node::Expr(target));
                 [start, end].into_iter().flatten().for_each(|x| f(Node::Expr(x)));
             }
-            ExprKind::Function { param_defaults, body, .. } => {
+            ExprKind::Function(func) => {
+                let Function { param_defaults, param_types, ret_type, rest, body, .. } = &**func;
+                let rest = rest.iter().filter_map(|(_, t)| t.as_ref());
+                param_types.iter().flatten().chain(rest).chain(ret_type).for_each(|t| f(Node::Type(t)));
                 param_defaults.iter().flatten().for_each(|x| f(Node::Expr(x)));
                 block(body, f);
             }
@@ -87,6 +142,15 @@ pub fn children<'a>(n: Node<'a>, f: &mut dyn FnMut(Node<'a>)) {
                 f(Node::Expr(value));
             }
         },
+    }
+}
+
+/// 이 노드 자체가 언급하는 이름 (변수 참조 또는 타입 표기의 이름).
+pub fn mentioned(n: Node<'_>) -> Option<&str> {
+    match n {
+        Node::Expr(Expr { kind: ExprKind::Ident(n), .. }) => Some(n),
+        Node::Type(TypeExpr { kind: TypeKind::Name(n) | TypeKind::Member(n, _), .. }) => Some(n),
+        _ => None,
     }
 }
 
@@ -126,10 +190,31 @@ pub fn assigns(e: &Expr, name: &str) -> bool {
 pub fn mentions(e: &Expr, name: &str) -> usize {
     let mut n = 0;
     walk(Node::Expr(e), &mut |x| {
-        if let Node::Expr(Expr { kind: ExprKind::Ident(id), .. }) = x {
-            n += usize::from(id == name);
-        }
+        n += usize::from(mentioned(x) == Some(name));
         true
     });
     n
+}
+
+/// 프로그램 어디선가 대입되는 이름들 (경로 대입 `x.f = v`의 뿌리 포함).
+pub fn assigned_names(stmts: &[Stmt]) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    for s in stmts {
+        walk(Node::Stmt(s), &mut |n| {
+            let target = match n {
+                Node::Expr(Expr {
+                    kind: ExprKind::Assign { target, .. } | ExprKind::CompoundAssign { target, .. },
+                    ..
+                }) => target,
+                _ => return true,
+            };
+            if let Some(root) = assign_root(target) {
+                if !out.contains(root) {
+                    out.insert(root.to_string());
+                }
+            }
+            true
+        });
+    }
+    out
 }

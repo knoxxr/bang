@@ -20,6 +20,14 @@ pub enum Key {
 }
 
 impl Key {
+    /// 메시지에 쓰는 표기 (문자열 키는 따옴표).
+    pub fn quoted(&self) -> String {
+        match self {
+            Key::Str(s) => format!("{:?}", s.as_str()),
+            Key::Int(n) => n.to_string(),
+        }
+    }
+
     pub fn str(s: impl Into<String>) -> Key {
         Key::Str(Arc::new(StrObj::new(s.into())))
     }

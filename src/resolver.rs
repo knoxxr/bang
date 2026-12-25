@@ -7,8 +7,9 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::rc::Rc;
 
-use crate::ast::{Block, Expr, ExprKind, Program, Stmt, StmtKind};
+use crate::ast::*;
 use crate::lexer::token::Span;
 
 // ============================================================================
@@ -94,7 +95,7 @@ struct VarInfo {
     state: VarState,
     used: bool,
     span: Span,
-    /// fn 리터럴 직접 바인딩이면 (최소, 최대) 인자 수 — 기본값 매개변수가 있으면 최소 < 최대
+    /// fn 리터럴 직접 바인딩(다시 대입되지 않는 것)·내장 함수면 받는 인자의 모양
     arity: Option<Arity>,
 }
 
@@ -124,13 +125,19 @@ pub const PURE_BUILTINS: &[&str] = &[
     "difference",
 ];
 
-/// (최소, 최대) 인자 수.
-type Arity = (usize, usize);
+/// 받는 인자의 모양.
+#[derive(Debug, Clone)]
+struct Arity {
+    min: usize,
+    /// None = 제한 없음 (`...나머지`)
+    max: Option<usize>,
+    /// 매개변수 이름 (내장 함수는 None — 이름 있는 인자를 받지 않는다)
+    names: Option<Rc<[String]>>,
+}
 
-/// 매개변수 목록 → (필수 개수, 전체 개수).
-fn fn_arity(params: &[String], defaults: &[Option<Expr>]) -> Arity {
-    let required = defaults.iter().take_while(|d| d.is_none()).count().min(params.len());
-    (required, params.len())
+fn fn_arity(params: &[String], defaults: &[Option<Expr>], rest: bool) -> Arity {
+    let min = defaults.iter().take_while(|d| d.is_none()).count().min(params.len());
+    Arity { min, max: (!rest).then_some(params.len()), names: Some(params.to_vec().into()) }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +188,10 @@ struct Resolver {
     /// 전역에서 본문 해석 전에 미리 선언된 함수 이름들(전방 참조·상호 재귀 허용).
     /// 이 이름의 Let은 본문 해석 시 재선언을 건너뛴다.
     global_prescan: std::collections::HashSet<String>,
+    /// 최상위 `type` 선언의 이름들
+    types: std::collections::HashSet<String>,
+    /// 어디선가 다시 대입되는 이름 — 이런 변수의 인자 수는 알 수 없다
+    assigned: std::collections::HashSet<String>,
 }
 
 impl Resolver {
@@ -194,6 +205,8 @@ impl Resolver {
             warnings: Vec::new(),
             table: ResolveTable::default(),
             global_prescan: std::collections::HashSet::new(),
+            types: std::collections::HashSet::new(),
+            assigned: std::collections::HashSet::new(),
         }
     }
 
@@ -241,6 +254,9 @@ impl Resolver {
 
     /// 현재 스코프의 변수에 arity 저장.
     fn set_arity(&mut self, name: &str, arity: Arity) {
+        if self.assigned.contains(name) {
+            return;
+        }
         if let Some(frame) = self.scopes.last_mut() {
             if let Some(info) = frame.find_mut(name) {
                 info.arity = Some(arity);
@@ -281,17 +297,20 @@ impl Resolver {
         self.push_scope(FrameKind::Builtin);
         self.register_builtins();
         self.push_scope(FrameKind::Global);
+        self.assigned = crate::ast_walk::assigned_names(&prog.stmts);
+        self.declare_types(&prog.stmts);
         // 전방 참조·상호 재귀 허용: 최상위 "함수" 바인딩을 본문 해석 전에 미리 선언한다.
         // (값 바인딩은 제외 — 초기화 순서상 런타임에 Nil을 읽는 함정을 피하려고 함수만.)
         for stmt in &prog.stmts {
             if let StmtKind::Let { name, value, .. } = &stmt.kind {
                 // arity는 파라미터 수로 직접 계산한다 — 본문을 여기서 해석하면
                 // 아직 prescan 안 된 이름을 못 찾으므로, 본문 해석은 아래 resolve_stmts로 미룬다.
-                if let ExprKind::Function { params, param_defaults, .. } = &value.kind {
+                if let ExprKind::Function(f) = &value.kind {
+                    let Function { params, param_defaults, rest, .. } = &**f;
                     if let Some(slot) = self.declare(name, stmt.span) {
                         self.define(name);
                         self.table.let_slots.insert(stmt.span, slot);
-                        self.set_arity(name, fn_arity(params, param_defaults));
+                        self.set_arity(name, fn_arity(params, param_defaults, rest.is_some()));
                         self.global_prescan.insert(name.clone());
                     }
                 }
@@ -314,10 +333,103 @@ impl Resolver {
                     state: VarState::Defined,
                     used: true,
                     span: Span::new(0, 0),
-                    arity: b.arity.map(|n| (n, n)),
+                    arity: b.arity.map(|n| Arity { min: n, max: Some(n), names: None }),
                 },
             ));
         }
+    }
+
+    /// 최상위 `type` 선언을 미리 등록한다 (순서와 상관없이 쓸 수 있고, 서로를 가리킬 수 있다).
+    fn declare_types(&mut self, stmts: &[Stmt]) {
+        let mut decls: Vec<(&str, &TypeExpr, Span)> = Vec::new();
+        for s in stmts {
+            if let StmtKind::TypeDecl { name, ty, .. } = &s.kind {
+                if self.declare(name, s.span).is_some() {
+                    self.define(name);
+                    self.types.insert(name.clone());
+                    decls.push((name, ty, s.span));
+                }
+            }
+        }
+        if let Some((name, span)) = crate::types::endless(&decls) {
+            self.errors.push(ResolveError::new(format!("타입 '{name}'이(가) 자기 자신으로만 정의됨"), span));
+        }
+    }
+
+    /// 타입 표기 안의 이름을 확인한다.
+    fn resolve_type(&mut self, t: &TypeExpr) {
+        crate::ast_walk::walk(crate::ast_walk::Node::Type(t), &mut |n| {
+            let crate::ast_walk::Node::Type(t) = n else { return true };
+            match &t.kind {
+                TypeKind::Name(n) if self.lookup_raw(n).is_none_or(|(_, _, frame)| frame == 0) => {
+                    let near = || crate::types::nearest(n, self.types.iter().map(String::as_str));
+                    let hint = match (crate::types::suggest(n), near()) {
+                        (Some(s), _) => format!(" — bang에서는 '{s}'"),
+                        (_, Some(s)) => format!(" — '{s}'을(를) 쓰려던 것 아닌가요?"),
+                        _ => String::new(),
+                    };
+                    self.errors.push(ResolveError::new(format!("알 수 없는 타입: '{n}'{hint}"), t.span));
+                }
+                TypeKind::Name(n) if self.types.contains(n) => self.mark_used(n),
+                TypeKind::Name(n) | TypeKind::Member(n, _) => {
+                    self.resolve_ident(n, t.span);
+                    if self.lookup_raw(n).is_some_and(|(_, _, frame)| frame > 1) {
+                        let msg = format!("타입 '{t}': 타입은 파일 최상위에서 선언하거나 import한 것만 쓸 수 있습니다");
+                        self.errors.push(ResolveError::new(msg, t.span));
+                    }
+                }
+                _ => {}
+            }
+            true
+        });
+    }
+
+    /// 새 스코프에 이미 정의된 이름을 넣는다 (매개변수·순회 변수·패턴 변수).
+    fn bind(&mut self, name: &str, span: Span, used: bool) {
+        if let Some(frame) = self.scopes.last_mut() {
+            let slot = frame.vars.len();
+            let info = VarInfo { slot, state: VarState::Defined, used, span, arity: None };
+            frame.vars.push((name.to_string(), info));
+        }
+    }
+
+    fn resolve_pattern(&mut self, p: &Pattern) {
+        match &p.kind {
+            PatternKind::Typed(_, t) => self.resolve_type(t),
+            PatternKind::List { items, .. } => items.iter().for_each(|x| self.resolve_pattern(x)),
+            PatternKind::Map { entries, .. } => entries.iter().for_each(|(_, x)| self.resolve_pattern(x)),
+            PatternKind::Or(ps) => ps.iter().for_each(|x| self.resolve_pattern(x)),
+            PatternKind::Wild | PatternKind::Bind(_) | PatternKind::Lit(_) => {}
+        }
+    }
+
+    /// true = 모든 갈래가 항상 return.
+    fn resolve_match(&mut self, subject: &Expr, arms: &[MatchArm]) -> bool {
+        self.resolve_expr(subject);
+        let mut returns = true;
+        let mut closed = false;
+        for arm in arms {
+            if closed {
+                self.warnings
+                    .push(ResolveWarning::new("앞 갈래가 모든 값에 맞아서 이 갈래에는 도달할 수 없음", arm.span));
+            }
+            self.push_scope(FrameKind::Block);
+            self.resolve_pattern(&arm.pattern);
+            let binds = arm.pattern.binds();
+            for (i, (name, span)) in binds.iter().enumerate() {
+                if binds[..i].iter().any(|(n, _)| n == name) {
+                    self.errors.push(ResolveError::new(format!("패턴 안에 이름 '{name}'이(가) 두 번 나옴"), *span));
+                }
+                self.bind(name, *span, false);
+            }
+            if let Some(g) = &arm.guard {
+                self.resolve_expr(g);
+            }
+            returns &= self.resolve_block(&arm.body);
+            self.pop_scope(true);
+            closed |= arm.guard.is_none() && arm.pattern.is_catch_all();
+        }
+        returns
     }
 
     /// 문장 목록 해석. true = 이 경로가 항상 return.
@@ -346,7 +458,19 @@ impl Resolver {
     /// 문장 해석. true = 이 문장이 반드시 return.
     fn resolve_stmt(&mut self, stmt: &Stmt) -> bool {
         match &stmt.kind {
-            StmtKind::Let { name, value, .. } => {
+            StmtKind::TypeDecl { ty, .. } => {
+                let frame = self.scopes.last().map(|f| f.kind);
+                if frame != Some(FrameKind::Global) {
+                    self.errors.push(ResolveError::new("type 선언은 파일 최상위에서만 할 수 있습니다", stmt.span));
+                }
+                self.resolve_type(ty);
+                false
+            }
+
+            StmtKind::Let { name, value, ty } => {
+                if let Some(t) = ty {
+                    self.resolve_type(t);
+                }
                 // 전역에서 이미 prescan으로 선언·정의된 함수 이름은 재선언을 건너뛰고
                 // 본문만 해석한다(전방 참조·상호 재귀 허용).
                 if self.fn_depth == 0 && self.global_prescan.contains(name) {
@@ -366,7 +490,14 @@ impl Resolver {
                 false
             }
 
-            StmtKind::LetUnpack { names, value } => {
+            StmtKind::LetUnpack { .. } | StmtKind::LetFields { .. } => {
+                let (names, value): (Vec<&String>, &Expr) = match &stmt.kind {
+                    StmtKind::LetUnpack { names, rest, value } => (names.iter().chain(rest).collect(), value),
+                    StmtKind::LetFields { fields, rest, value } => {
+                        (fields.iter().map(|(_, n)| n).chain(rest).collect(), value)
+                    }
+                    _ => return false,
+                };
                 self.resolve_expr(value);
                 for name in names {
                     if let Some(s) = self.declare(name, stmt.span) {
@@ -377,6 +508,8 @@ impl Resolver {
                 }
                 false
             }
+
+            StmtKind::Expr(Expr { kind: ExprKind::Match { subject, arms }, .. }) => self.resolve_match(subject, arms),
 
             StmtKind::Expr(expr) => {
                 self.resolve_expr(expr);
@@ -415,13 +548,7 @@ impl Resolver {
                 // 루프 변수(들)를 body와 같은 새 스코프에 선언
                 self.push_scope(FrameKind::Block);
                 for var in vars {
-                    let slot = self.scopes.last().map(|f| f.vars.len()).unwrap_or(0);
-                    if let Some(frame) = self.scopes.last_mut() {
-                        frame.vars.push((
-                            var.clone(),
-                            VarInfo { slot, state: VarState::Defined, used: false, span: stmt.span, arity: None },
-                        ));
-                    }
+                    self.bind(var, stmt.span, false);
                 }
                 self.resolve_stmts(&body.stmts);
                 self.pop_scope(true);
@@ -439,26 +566,21 @@ impl Resolver {
 
             StmtKind::Break | StmtKind::Continue => false,
 
-            StmtKind::Try { body, catch_var, handler } => {
-                // try 본문은 자체 스코프
-                self.resolve_block(body);
-                // catch 변수는 handler와 같은 새 스코프에 선언
-                self.push_scope(FrameKind::Block);
-                let slot = self.scopes.last().map(|f| f.vars.len()).unwrap_or(0);
-                self.scopes.last_mut().unwrap().vars.push((
-                    catch_var.clone(),
-                    VarInfo {
-                        slot,
-                        state: VarState::Defined,
-                        // catch 변수는 미사용이어도 경고하지 않음 (관례)
-                        used: true,
-                        span: stmt.span,
-                        arity: None,
-                    },
-                ));
-                self.resolve_stmts(&handler.stmts);
-                self.pop_scope(true);
-                false
+            StmtKind::Try { body, catch, finally } => {
+                let mut returns = self.resolve_block(body);
+                if let Some((var, handler)) = catch {
+                    // catch 변수는 handler와 같은 새 스코프에 선언 (쓰지 않아도 경고하지 않는다)
+                    self.push_scope(FrameKind::Block);
+                    if let Some(v) = var {
+                        self.bind(v, stmt.span, true);
+                    }
+                    returns &= self.resolve_stmts(&handler.stmts);
+                    self.pop_scope(true);
+                }
+                if let Some(b) = finally {
+                    returns |= self.resolve_block(b);
+                }
+                returns
             }
 
             StmtKind::Throw(expr) => {
@@ -488,9 +610,22 @@ impl Resolver {
             }
 
             ExprKind::Map(entries) => {
-                for (_, val) in entries {
+                for (key, val) in entries {
+                    if let MapKey::Computed(k) = key {
+                        self.resolve_expr(k);
+                    }
                     self.resolve_expr(val);
                 }
+                None
+            }
+
+            ExprKind::Spread(inner) | ExprKind::NamedArg { value: inner, .. } => {
+                self.resolve_expr(inner);
+                None
+            }
+
+            ExprKind::Match { subject, arms } => {
+                self.resolve_match(subject, arms);
                 None
             }
 
@@ -525,26 +660,19 @@ impl Resolver {
                     _ => {}
                 }
 
-                // 인자 수 검사 (arity 알고 있을 때만)
-                if let Some((min, max)) = callee_arity {
-                    if args.len() < min || args.len() > max {
-                        let need = if min == max { format!("{max}개") } else { format!("{min}~{max}개") };
-                        self.errors.push(ResolveError::new(
-                            format!("인자 수 불일치: 함수는 {need}를 필요로 하지만 {}개가 제공됨", args.len()),
-                            expr.span,
-                        ));
-                    }
+                if let Some(a) = callee_arity {
+                    self.check_args(&a, callee, args, expr.span);
                 }
                 None
             }
 
-            ExprKind::Index { target, index } => {
+            ExprKind::Index { target, index } | ExprKind::OptIndex { target, index } => {
                 self.resolve_expr(target);
                 self.resolve_expr(index);
                 None
             }
 
-            ExprKind::Field { target, .. } => {
+            ExprKind::Field { target, .. } | ExprKind::OptField { target, .. } => {
                 self.resolve_expr(target);
                 None
             }
@@ -573,8 +701,13 @@ impl Resolver {
                 None
             }
 
-            ExprKind::Function { name, params, param_defaults, body, .. } => {
-                let arity = fn_arity(params, param_defaults);
+            ExprKind::Function(f) => {
+                let Function { name, params, param_types, param_defaults, ret_type, rest, body, .. } = &**f;
+                let arity = fn_arity(params, param_defaults, rest.is_some());
+                let rest_type = rest.iter().filter_map(|(_, t)| t.as_ref());
+                for t in param_types.iter().flatten().chain(rest_type).chain(ret_type) {
+                    self.resolve_type(t);
+                }
                 self.push_scope(FrameKind::Function);
                 self.fn_depth += 1;
 
@@ -584,13 +717,8 @@ impl Resolver {
                 self.in_spawn_direct = false;
 
                 // 파라미터 등록 (Defined 상태)
-                let param_span = body.span;
-                for param in params {
-                    let slot = self.scopes.last().map(|f| f.vars.len()).unwrap_or(0);
-                    self.scopes.last_mut().unwrap().vars.push((
-                        param.clone(),
-                        VarInfo { slot, state: VarState::Defined, used: false, span: param_span, arity: None },
-                    ));
+                for param in params.iter().chain(rest.iter().map(|(n, _)| n)) {
+                    self.bind(param, body.span, false);
                 }
 
                 // 기본값 식: 매개변수가 보이는 함수 스코프에서 해석 (호출 시 평가)
@@ -644,6 +772,57 @@ impl Resolver {
         }
     }
 
+    /// 받는 모양을 아는 함수에 넘긴 인자를 검사한다.
+    fn check_args(&mut self, a: &Arity, callee: &Expr, args: &[Expr], span: Span) {
+        if args.iter().any(|x| matches!(x.kind, ExprKind::Spread(_))) {
+            return;
+        }
+        let who = if let ExprKind::Ident(n) = &callee.kind { n.as_str() } else { "함수" };
+        let named: Vec<(&str, Span)> = args
+            .iter()
+            .filter_map(|x| {
+                if let ExprKind::NamedArg { name, .. } = &x.kind {
+                    Some((name.as_str(), x.span))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !named.is_empty() {
+            let Some(params) = &a.names else {
+                let msg = format!("{who}(): 내장 함수는 이름 있는 인자를 받지 않습니다 — 순서대로 넘기세요");
+                return self.errors.push(ResolveError::new(msg, named[0].1));
+            };
+            let positional = args.len() - named.len();
+            for (i, (n, at)) in named.iter().enumerate() {
+                let msg = match params.iter().position(|p| p == n) {
+                    None => {
+                        format!("{who}(): '{n}'라는 매개변수가 없음 (있는 것: {})", params.join(", "))
+                    }
+                    Some(p) if p < positional || named[..i].iter().any(|(m, _)| m == n) => {
+                        format!("{who}(): 매개변수 '{n}'에 값이 두 번 전달됨")
+                    }
+                    Some(_) => continue,
+                };
+                return self.errors.push(ResolveError::new(msg, *at));
+            }
+            let missing = params.iter().take(a.min).skip(positional).find(|p| !named.iter().any(|(n, _)| n == p));
+            if let Some(p) = missing {
+                let msg = format!("{who}(): 매개변수 '{p}'에 값이 전달되지 않음");
+                return self.errors.push(ResolveError::new(msg, span));
+            }
+        }
+        if args.len() < a.min || a.max.is_some_and(|m| args.len() > m) {
+            let need = match a.max {
+                Some(m) if m == a.min => format!("{m}개"),
+                Some(m) => format!("{}~{m}개", a.min),
+                None => format!("{}개 이상", a.min),
+            };
+            let msg = format!("인자 수 불일치: 함수는 {need}를 필요로 하지만 {}개가 제공됨", args.len());
+            self.errors.push(ResolveError::new(msg, span));
+        }
+    }
+
     /// 값을 새로 만들 뿐 인자를 바꾸지 않는 빌트인의 결과를 문장에서 버리면 경고 (Phase 47).
     /// 예: `push(xs, 1)` 단독 문장은 아무 효과가 없다 — Python의 xs.append 습관.
     fn warn_discarded_pure(&mut self, expr: &Expr) {
@@ -665,16 +844,25 @@ impl Resolver {
         ));
     }
 
+    fn undefined(&mut self, name: &str, span: Span) {
+        let known = self.scopes.iter().rev().flat_map(|f| f.vars.iter().map(|(n, _)| n.as_str()));
+        let hint = match crate::types::nearest(name, known) {
+            Some(n) => format!(" — '{n}'을(를) 쓰려던 것 아닌가요?"),
+            None => String::new(),
+        };
+        self.errors.push(ResolveError::new(format!("정의되지 않은 변수: '{name}'{hint}"), span));
+    }
+
     /// Ident 조회 + VarRef 기록.
     fn resolve_ident(&mut self, name: &str, span: Span) -> Option<Arity> {
         match self.lookup_raw(name) {
             None => {
-                self.errors.push(ResolveError::new(format!("정의되지 않은 변수: '{name}'"), span));
+                self.undefined(name, span);
                 None
             }
             Some((depth, slot, frame_abs)) => {
                 let state = self.scopes[frame_abs].find(name).map(|i| i.state);
-                let arity = self.scopes[frame_abs].find(name).and_then(|i| i.arity);
+                let arity = self.scopes[frame_abs].find(name).and_then(|i| i.arity.clone());
 
                 // 자기 참조: 같은 스코프, Declared 상태 → 초기화 전 참조
                 if state == Some(VarState::Declared) && depth == 0 {
@@ -694,7 +882,7 @@ impl Resolver {
         match &target.kind {
             ExprKind::Ident(name) => match self.lookup_raw(name) {
                 None => {
-                    self.errors.push(ResolveError::new(format!("정의되지 않은 변수: '{name}'"), target.span));
+                    self.undefined(name, target.span);
                 }
                 Some((depth, slot, frame_abs)) => {
                     if self.in_spawn_direct && frame_abs < self.spawn_scope_depth {

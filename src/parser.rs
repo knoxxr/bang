@@ -7,11 +7,12 @@
 //   2  or
 //   3  and
 //   4  == !=
-//   5  < <= > >=
-//   6  + -
-//   7  * / %
-//   8  - not spawn  (전위 단항, right_bp=15)
-//   9  () [] .       (후위, left_bp=17)
+//   5  < <= > >= in
+//   6  ??        (우결합)
+//   7  + -
+//   8  * / %
+//   9  - not spawn  (전위 단항, right_bp=PREFIX_BP)
+//  10  () [] . ?.   (후위, left_bp=POSTFIX_BP)
 
 use crate::ast::*;
 use crate::lexer::token::{Span, Token, TokenKind};
@@ -45,17 +46,48 @@ impl std::error::Error for ParseError {}
 /// (실사용 코드의 중첩은 수십 수준 — 128이면 충분히 관대함)
 const MAX_NEST_DEPTH: usize = 128;
 
+const PREFIX_BP: u8 = 17;
+const POSTFIX_BP: u8 = 19;
+
 pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     pub errors: Vec<ParseError>,
     /// 현재 식/블록 중첩 깊이 (MAX_NEST_DEPTH 초과 시 파스 에러)
     depth: usize,
+    /// 이 깊이의 식에서는 `이름 =>`를 람다로 읽지 않는다 (match 갈래의 조건 `if ok => ...`)
+    no_arrow: usize,
+}
+
+/// 매개변수 목록 파싱 결과 (AST Function의 필드들).
+#[derive(Default)]
+struct Params {
+    names: Vec<String>,
+    types: Vec<Option<TypeExpr>>,
+    defaults: Vec<Option<Expr>>,
+    docs: Vec<Option<String>>,
+    rest: Option<(String, Option<TypeExpr>)>,
+}
+
+impl Params {
+    fn function(self, name: Option<String>, ret_type: Option<TypeExpr>, body: Block, doc: Option<String>) -> ExprKind {
+        ExprKind::Function(Box::new(Function {
+            name,
+            params: self.names,
+            param_types: self.types,
+            param_defaults: self.defaults,
+            ret_type,
+            rest: self.rest,
+            doc,
+            param_docs: self.docs,
+            body,
+        }))
+    }
 }
 
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, pos: 0, errors: Vec::new(), depth: 0 }
+        Self { tokens, pos: 0, errors: Vec::new(), depth: 0, no_arrow: 0 }
     }
 
     /// 중첩 깊이 증가. 상한 초과면 에러 기록 후 false (호출자는 None 반환).
@@ -169,6 +201,38 @@ impl Parser {
         }
     }
 
+    /// 이름 자리(점 뒤, 맵 키, 필드 이름): 키워드도 이름으로 받는다 (`req.match`, `{in: 1}`).
+    fn expect_name(&mut self) -> Option<String> {
+        if let Some(k) = self.peek().keyword() {
+            self.advance();
+            return Some(k.to_string());
+        }
+        self.expect_ident()
+    }
+
+    fn eat(&mut self, t: &TokenKind) -> bool {
+        let hit = self.peek() == t;
+        if hit {
+            self.advance();
+        }
+        hit
+    }
+
+    /// 지금 토큰의 바로 윗줄 주석.
+    fn doc(&self) -> Option<String> {
+        self.tokens[self.pos].doc.as_deref().map(str::to_string)
+    }
+
+    /// 나열의 구분자: 콤마 또는 줄바꿈 (여러 개여도 됨). 없으면 false.
+    fn separator(&mut self) -> bool {
+        let before = self.pos;
+        self.skip_newlines();
+        if self.eat(&TokenKind::Comma) {
+            self.skip_newlines();
+        }
+        self.pos != before
+    }
+
     /// 문장 종결자 소비: Newline → 소비, `}` / Eof → 소비 안 함, 그 외 → 에러+복구
     fn consume_stmt_end(&mut self) {
         match self.peek() {
@@ -277,6 +341,14 @@ impl Parser {
             TokenKind::Let => self.parse_let(span),
             // fn 다음이 Ident 면 이름있는 함수 선언, LParen 이면 람다 표현식 문장
             TokenKind::Fn if matches!(self.peek_n(1), TokenKind::Ident(_)) => self.parse_fn_decl(span),
+            // `type 이름 = ...` — type은 키워드가 아니다 (내장 함수 type(x)와 공존)
+            TokenKind::Ident(t)
+                if t == "type"
+                    && matches!(self.peek_n(1), TokenKind::Ident(_))
+                    && matches!(self.peek_n(2), TokenKind::Eq) =>
+            {
+                self.parse_type_decl(span)
+            }
             TokenKind::If => self.parse_if(span),
             TokenKind::While => self.parse_while(span),
             TokenKind::For => self.parse_for(span),
@@ -305,28 +377,12 @@ impl Parser {
     }
 
     fn parse_let(&mut self, span: Span) -> Option<Stmt> {
+        let doc = self.doc();
         self.advance(); // let
-                        // 분해 선언: let [a, b] = expr
-        if matches!(self.peek(), TokenKind::LBracket) {
-            self.advance(); // [
-            let mut names = Vec::new();
-            while !matches!(self.peek(), TokenKind::RBracket | TokenKind::Eof) {
-                names.push(self.expect_ident()?);
-                if matches!(self.peek(), TokenKind::Comma) {
-                    self.advance();
-                } else {
-                    break;
-                }
-            }
-            self.expect(&TokenKind::RBracket)?;
-            if names.is_empty() {
-                self.error_at(span, "분해 선언에는 이름이 하나 이상 필요합니다");
-                return None;
-            }
-            self.expect(&TokenKind::Eq)?;
-            let value = self.parse_expr()?;
-            self.consume_stmt_end();
-            return Some(Stmt { kind: StmtKind::LetUnpack { names, value }, span });
+        match self.peek() {
+            TokenKind::LBracket => return self.parse_let_list(span),
+            TokenKind::LBrace => return self.parse_let_fields(span),
+            _ => {}
         }
         let name = self.expect_ident()?;
         // 선택적 타입 힌트: `: type`
@@ -337,25 +393,131 @@ impl Parser {
             None
         };
         self.expect(&TokenKind::Eq)?;
-        let value = self.parse_expr()?;
+        let mut value = self.parse_expr()?;
+        attach_doc(&mut value, doc);
         self.consume_stmt_end();
         Some(Stmt { kind: StmtKind::Let { name, ty, value }, span })
     }
 
+    /// 분해 선언: `let [a, b, ...rest] = expr`
+    fn parse_let_list(&mut self, span: Span) -> Option<Stmt> {
+        self.advance(); // [
+        let (mut names, mut rest) = (Vec::new(), None);
+        while !matches!(self.peek(), TokenKind::RBracket | TokenKind::Eof) {
+            if self.eat(&TokenKind::Ellipsis) {
+                rest = Some(self.expect_ident()?);
+                break;
+            }
+            names.push(self.expect_ident()?);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.eat(&TokenKind::Comma);
+        self.expect(&TokenKind::RBracket)?;
+        if names.is_empty() && rest.is_none() {
+            self.error_at(span, "분해 선언에는 이름이 하나 이상 필요합니다");
+            return None;
+        }
+        self.expect(&TokenKind::Eq)?;
+        let value = self.parse_expr()?;
+        self.consume_stmt_end();
+        Some(Stmt { kind: StmtKind::LetUnpack { names, rest, value }, span })
+    }
+
+    /// 맵 분해 선언: `let {name, age: a, ...rest} = expr`
+    fn parse_let_fields(&mut self, span: Span) -> Option<Stmt> {
+        self.advance(); // {
+        self.skip_newlines();
+        let (mut fields, mut rest) = (Vec::new(), None);
+        while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
+            if self.eat(&TokenKind::Ellipsis) {
+                rest = Some(self.expect_ident()?);
+                self.separator();
+                break;
+            }
+            let at = self.peek_span();
+            let key = self.parse_plain_key()?;
+            let name = if self.eat(&TokenKind::Colon) {
+                self.expect_ident()?
+            } else if let MapKey::Ident(n) = &key {
+                n.clone()
+            } else {
+                self.error_at(at, "이 키를 담을 이름이 필요합니다: `{\"키\": 이름}`");
+                return None;
+            };
+            fields.push((key, name));
+            if !self.separator() {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RBrace)?;
+        if fields.is_empty() && rest.is_none() {
+            self.error_at(span, "분해 선언에는 이름이 하나 이상 필요합니다");
+            return None;
+        }
+        self.expect(&TokenKind::Eq)?;
+        let value = self.parse_expr()?;
+        self.consume_stmt_end();
+        Some(Stmt { kind: StmtKind::LetFields { fields, rest, value }, span })
+    }
+
+    /// 리터럴 키: 이름(키워드 포함)·문자열·정수
+    fn parse_plain_key(&mut self) -> Option<MapKey> {
+        let span = self.peek_span();
+        match self.peek().clone() {
+            TokenKind::Str(s) => {
+                self.advance();
+                Some(MapKey::Str(s))
+            }
+            TokenKind::Int(n) => {
+                self.advance();
+                Some(MapKey::Int(n))
+            }
+            TokenKind::Minus => {
+                self.advance();
+                let TokenKind::Int(n) = *self.peek() else {
+                    self.error_at(span, "맵 키는 이름·문자열·정수여야 합니다");
+                    return None;
+                };
+                self.advance();
+                Some(MapKey::Int(-n))
+            }
+            k if k.keyword().is_some() || matches!(k, TokenKind::Ident(_)) => self.expect_name().map(MapKey::Ident),
+            k => {
+                self.error_at(span, &format!("맵 키는 이름·문자열·정수 또는 `[식]`이어야 합니다 — '{k}' 발견"));
+                None
+            }
+        }
+    }
+
+    /// `type 이름 = 타입`
+    fn parse_type_decl(&mut self, span: Span) -> Option<Stmt> {
+        let doc = self.doc();
+        self.advance(); // type
+        let name = self.expect_ident()?;
+        self.expect(&TokenKind::Eq)?;
+        let ty = self.parse_type()?;
+        self.consume_stmt_end();
+        if Prim::from_name(&name).is_some() {
+            self.error_at(span, &format!("'{name}'은 기본 타입 이름이라 다시 정의할 수 없습니다"));
+            return None;
+        }
+        Some(Stmt { kind: StmtKind::TypeDecl { name, ty, doc }, span })
+    }
+
     /// `fn name(params) [-> ret] { body }` → `let name = Function { name: Some(name), ... }`
     fn parse_fn_decl(&mut self, span: Span) -> Option<Stmt> {
+        let doc = self.doc();
         self.advance(); // fn
         let name = self.expect_ident()?;
         self.expect(&TokenKind::LParen)?;
-        let (params, param_types, param_defaults) = self.parse_params()?;
+        let params = self.parse_params()?;
         self.expect(&TokenKind::RParen)?;
         let ret_type = self.parse_ret_type()?;
         let body = self.parse_block()?;
         self.consume_stmt_end();
-        let func = Expr {
-            kind: ExprKind::Function { name: Some(name.clone()), params, param_types, param_defaults, ret_type, body },
-            span,
-        };
+        let func = Expr { kind: params.function(Some(name.clone()), ret_type, body, doc), span };
         Some(Stmt { kind: StmtKind::Let { name, ty: None, value: func }, span })
     }
 
@@ -443,15 +605,37 @@ impl Parser {
     fn parse_try(&mut self, span: Span) -> Option<Stmt> {
         self.advance(); // try
         let body = self.parse_block()?;
-        // catch — 같은 줄 또는 Newline 하나 건너도 허용
+        // catch / finally — 같은 줄 또는 Newline 하나 건너도 허용
         if matches!(self.peek(), TokenKind::Newline) && matches!(self.peek_n(1), TokenKind::Catch) {
             self.advance(); // newline
         }
-        self.expect(&TokenKind::Catch)?;
-        let catch_var = self.expect_ident()?;
-        let handler = self.parse_block()?;
+        let catch = if self.eat(&TokenKind::Catch) {
+            let name = if matches!(self.peek(), TokenKind::LBrace) { None } else { Some(self.expect_ident()?) };
+            Some((name, self.parse_block()?))
+        } else {
+            None
+        };
+        // finally는 이 자리에서만 특별한 이름이다 (키워드가 아님)
+        let is_finally = |t: &TokenKind| matches!(t, TokenKind::Ident(n) if n == "finally");
+        if matches!(self.peek(), TokenKind::Newline)
+            && is_finally(self.peek_n(1))
+            && matches!(self.peek_n(2), TokenKind::LBrace)
+        {
+            self.advance(); // newline
+        }
+        let finally = if is_finally(self.peek()) {
+            self.advance();
+            Some(self.parse_block()?)
+        } else {
+            None
+        };
+        if catch.is_none() && finally.is_none() {
+            let found = self.peek().to_string();
+            self.error_at(self.peek_span(), &format!("try 뒤에는 catch 또는 finally가 필요합니다 — '{found}' 발견"));
+            return None;
+        }
         self.consume_stmt_end();
-        Some(Stmt { kind: StmtKind::Try { body, catch_var, handler }, span })
+        Some(Stmt { kind: StmtKind::Try { body, catch, finally }, span })
     }
 
     fn parse_throw(&mut self, span: Span) -> Option<Stmt> {
@@ -473,68 +657,191 @@ impl Parser {
 
     /// 파라미터 목록 — 각 파라미터는 선택적 `: type` 힌트와 `= 기본값`을 가질 수 있다.
     /// 기본값이 있는 매개변수 뒤에는 기본값 없는 매개변수가 올 수 없다.
-    #[allow(clippy::type_complexity)]
-    fn parse_params(&mut self) -> Option<(Vec<String>, Vec<Option<TypeAnn>>, Vec<Option<Expr>>)> {
-        let mut params = Vec::new();
-        let mut types = Vec::new();
-        let mut defaults = Vec::new();
+    /// 마지막에 `...이름`을 두면 남은 인자를 리스트로 받는다.
+    fn parse_params(&mut self) -> Option<Params> {
+        let mut out = Params::default();
         while !matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
+            let doc = self.doc();
             let name_span = self.peek_span();
+            let is_rest = self.eat(&TokenKind::Ellipsis);
             let name = self.expect_ident()?;
-            params.push(name);
-            // 선택적 타입 힌트: `: type`
-            if matches!(self.peek(), TokenKind::Colon) {
-                self.advance(); // :
-                types.push(Some(self.parse_type()?));
-            } else {
-                types.push(None);
-            }
-            // 선택적 기본값: `= expr`
-            if matches!(self.peek(), TokenKind::Eq) {
-                self.advance(); // =
-                defaults.push(Some(self.parse_expr()?));
-            } else {
-                if defaults.iter().any(|d: &Option<Expr>| d.is_some()) {
-                    self.error_at(name_span, "기본값이 있는 매개변수 뒤에는 기본값 없는 매개변수를 둘 수 없습니다");
+            let ty = if self.eat(&TokenKind::Colon) { Some(self.parse_type()?) } else { None };
+            if is_rest {
+                out.rest = Some((name, ty));
+                self.eat(&TokenKind::Comma);
+                if !matches!(self.peek(), TokenKind::RParen) {
+                    self.error_at(name_span, "나머지 매개변수 `...이름`은 맨 끝에만 둘 수 있습니다");
+                    return None;
                 }
-                defaults.push(None);
+                break;
             }
-            if matches!(self.peek(), TokenKind::Comma) {
-                self.advance();
-            } else {
+            let default = if self.eat(&TokenKind::Eq) { Some(self.parse_expr()?) } else { None };
+            if default.is_none() && out.defaults.iter().any(Option::is_some) {
+                self.error_at(name_span, "기본값이 있는 매개변수 뒤에는 기본값 없는 매개변수를 둘 수 없습니다");
+            }
+            out.names.push(name);
+            out.types.push(ty);
+            out.defaults.push(default);
+            out.docs.push(doc);
+            if !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
-        Some((params, types, defaults))
+        Some(out)
     }
 
-    /// 타입 이름 파싱 (int/float/bool/str/nil/list/map/fn/any).
-    fn parse_type(&mut self) -> Option<TypeAnn> {
+    // =========================================================================
+    // 타입 식
+    // =========================================================================
+
+    /// `A | B | C` (여러 줄로 나눠 `|`로 시작해도 된다)
+    fn parse_type(&mut self) -> Option<TypeExpr> {
+        if !self.enter_nest() {
+            self.exit_nest();
+            return None;
+        }
+        let t = self.parse_type_union();
+        self.exit_nest();
+        t
+    }
+
+    fn parse_type_union(&mut self) -> Option<TypeExpr> {
         let span = self.peek_span();
-        // `fn`과 `nil`은 키워드라 식별자가 아니다 — 타입 자리에서는 타입 이름으로 받는다 (Phase 62)
-        match self.peek() {
+        self.eat(&TokenKind::Pipe);
+        let mut ts = vec![self.parse_type_postfix()?];
+        loop {
+            if matches!(self.peek(), TokenKind::Newline) && matches!(self.peek_n(1), TokenKind::Pipe) {
+                self.advance();
+            }
+            if !self.eat(&TokenKind::Pipe) {
+                break;
+            }
+            ts.push(self.parse_type_postfix()?);
+        }
+        Some(if ts.len() == 1 { ts.remove(0) } else { TypeExpr { kind: TypeKind::Union(ts), span } })
+    }
+
+    /// `T?` = `T | nil`
+    fn parse_type_postfix(&mut self) -> Option<TypeExpr> {
+        let mut t = self.parse_type_atom()?;
+        while matches!(self.peek(), TokenKind::Question) {
+            let span = t.span;
+            self.advance();
+            t = TypeExpr { kind: TypeKind::Union(vec![t, TypeExpr { kind: TypeKind::Prim(Prim::Nil), span }]), span };
+        }
+        Some(t)
+    }
+
+    fn parse_type_atom(&mut self) -> Option<TypeExpr> {
+        let span = self.peek_span();
+        if let Some(l) = self.parse_literal() {
+            // nil은 리터럴이자 타입 이름
+            let kind = if l == Literal::Nil { TypeKind::Prim(Prim::Nil) } else { TypeKind::Lit(l) };
+            return Some(TypeExpr { kind, span });
+        }
+        let kind = match self.peek().clone() {
             TokenKind::Fn => {
                 self.advance();
-                return Some(TypeAnn::Fn);
+                if matches!(self.peek(), TokenKind::LParen) {
+                    self.error_at(span, "함수 타입은 `fn`이라고만 씁니다 (인자·반환 타입은 적지 않음)");
+                    return None;
+                }
+                TypeKind::Prim(Prim::Fn)
             }
-            TokenKind::Nil => {
+            TokenKind::LParen => {
                 self.advance();
-                return Some(TypeAnn::Nil);
+                let t = self.parse_type()?;
+                self.expect(&TokenKind::RParen)?;
+                return Some(t);
             }
-            _ => {}
-        }
-        let name = self.expect_ident()?;
-        match TypeAnn::from_name(&name) {
-            Some(t) => Some(t),
-            None => {
-                self.error_at(span, &format!("알 수 없는 타입: '{name}'"));
-                None
+            TokenKind::LBrace => self.parse_record_type()?,
+            TokenKind::Ident(name) => {
+                self.advance();
+                let bracket = matches!(self.peek(), TokenKind::LBracket);
+                match name.as_str() {
+                    "list" if bracket => {
+                        self.advance(); // [
+                        let t = self.parse_type()?;
+                        self.expect(&TokenKind::RBracket)?;
+                        TypeKind::List(Box::new(t))
+                    }
+                    "map" if bracket => {
+                        self.advance(); // [
+                        let k = self.parse_type()?;
+                        if !self.eat(&TokenKind::Comma) {
+                            self.error_at(self.peek_span(), "맵 타입은 키와 값의 타입을 함께 씁니다: `map[str, int]`");
+                            return None;
+                        }
+                        let v = self.parse_type()?;
+                        self.expect(&TokenKind::RBracket)?;
+                        TypeKind::Map(Box::new(k), Box::new(v))
+                    }
+                    _ => match Prim::from_name(&name) {
+                        Some(p) => TypeKind::Prim(p),
+                        None if self.eat(&TokenKind::Dot) => TypeKind::Member(name, self.expect_ident()?),
+                        None => TypeKind::Name(name),
+                    },
+                }
+            }
+            k => {
+                self.error_at(span, &format!("타입 기대, '{k}' 발견"));
+                return None;
+            }
+        };
+        Some(TypeExpr { kind, span })
+    }
+
+    /// `{이름: T, 선택?: T}` — 필드는 콤마나 줄바꿈으로 나눈다
+    fn parse_record_type(&mut self) -> Option<TypeKind> {
+        self.advance(); // {
+        self.skip_newlines();
+        let mut fields: Vec<RecordField> = Vec::new();
+        while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
+            let doc = self.doc();
+            let at = self.peek_span();
+            let name = match self.peek().clone() {
+                TokenKind::Str(s) => {
+                    self.advance();
+                    s
+                }
+                _ => self.expect_name()?,
+            };
+            let optional = self.eat(&TokenKind::Question);
+            self.expect(&TokenKind::Colon)?;
+            let ty = self.parse_type()?;
+            if fields.iter().any(|f| f.name == name) {
+                self.error_at(at, &format!("필드 '{name}'이(가) 두 번 나왔습니다"));
+            }
+            fields.push(RecordField { name, optional, ty, doc });
+            if !self.separator() {
+                break;
             }
         }
+        self.expect(&TokenKind::RBrace)?;
+        Some(TypeKind::Record(fields))
+    }
+
+    /// 리터럴이면 소비하고 돌려준다 (음수 포함). 아니면 아무것도 소비하지 않는다.
+    fn parse_literal(&mut self) -> Option<Literal> {
+        let (l, n) = match (self.peek(), self.peek_n(1)) {
+            (TokenKind::Str(s), _) => (Literal::Str(s.clone()), 1),
+            (TokenKind::Int(n), _) => (Literal::Int(*n), 1),
+            (TokenKind::Float(x), _) => (Literal::Float(*x), 1),
+            (TokenKind::Minus, TokenKind::Int(n)) => (Literal::Int(-*n), 2),
+            (TokenKind::Minus, TokenKind::Float(x)) => (Literal::Float(-*x), 2),
+            (TokenKind::True, _) => (Literal::Bool(true), 1),
+            (TokenKind::False, _) => (Literal::Bool(false), 1),
+            (TokenKind::Nil, _) => (Literal::Nil, 1),
+            _ => return None,
+        };
+        (0..n).for_each(|_| {
+            self.advance();
+        });
+        Some(l)
     }
 
     /// 선택적 반환 타입: `-> type`.
-    fn parse_ret_type(&mut self) -> Option<Option<TypeAnn>> {
+    fn parse_ret_type(&mut self) -> Option<Option<TypeExpr>> {
         if matches!(self.peek(), TokenKind::Arrow) {
             self.advance(); // ->
             Some(Some(self.parse_type()?))
@@ -562,9 +869,13 @@ impl Parser {
         let mut lhs = self.parse_prefix()?;
 
         loop {
-            // 후위 연산자 (left_bp = 17)
-            if 17 >= min_bp {
-                match self.peek().clone() {
+            // 메서드 사슬은 줄을 바꿔 점으로 시작해도 이어진다
+            if matches!(self.peek(), TokenKind::Newline) && matches!(self.peek_n(1), TokenKind::Dot | TokenKind::QDot) {
+                self.advance();
+            }
+            // 후위 연산자
+            if POSTFIX_BP >= min_bp {
+                match self.peek() {
                     TokenKind::LParen => {
                         let span = lhs.span;
                         self.advance(); // (
@@ -580,8 +891,12 @@ impl Parser {
                     TokenKind::Dot => {
                         let span = lhs.span;
                         self.advance(); // .
-                        let name = self.expect_ident()?;
+                        let name = self.expect_name()?;
                         lhs = Expr { kind: ExprKind::Field { target: Box::new(lhs), name }, span };
+                        continue;
+                    }
+                    TokenKind::QDot => {
+                        lhs = self.parse_optional_access(lhs)?;
                         continue;
                     }
                     _ => {}
@@ -624,6 +939,21 @@ impl Parser {
         }
 
         Some(lhs)
+    }
+
+    /// `x?.이름`, `x?.[키]`
+    #[inline(never)]
+    fn parse_optional_access(&mut self, lhs: Expr) -> Option<Expr> {
+        let span = lhs.span;
+        self.advance(); // ?.
+        let target = Box::new(lhs);
+        if self.eat(&TokenKind::LBracket) {
+            let index = Box::new(self.parse_expr()?);
+            self.expect(&TokenKind::RBracket)?;
+            return Some(Expr { kind: ExprKind::OptIndex { target, index }, span });
+        }
+        let name = self.expect_name()?;
+        Some(Expr { kind: ExprKind::OptField { target, name }, span })
     }
 
     // 아래 보조 함수들은 parse_expr_bp(깊이 재귀)의 스택 프레임을 작게 유지하려고 분리한다.
@@ -674,18 +1004,19 @@ impl Parser {
         match self.peek().clone() {
             TokenKind::Minus => {
                 self.advance();
-                let expr = self.parse_expr_bp(15)?;
+                let expr = self.parse_expr_bp(PREFIX_BP)?;
                 Some(Expr { kind: ExprKind::Unary { op: UnaryOp::Neg, expr: Box::new(expr) }, span })
             }
             TokenKind::Not => {
                 self.advance();
-                let expr = self.parse_expr_bp(15)?;
+                let expr = self.parse_expr_bp(PREFIX_BP)?;
                 Some(Expr { kind: ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(expr) }, span })
             }
             TokenKind::If => self.parse_if_expr(span),
+            TokenKind::Match => self.parse_match(span),
             TokenKind::Spawn => {
                 self.advance();
-                let expr = self.parse_expr_bp(15)?;
+                let expr = self.parse_expr_bp(PREFIX_BP)?;
                 Some(Expr { kind: ExprKind::Spawn(Box::new(expr)), span })
             }
             _ => self.parse_primary(),
@@ -724,9 +1055,13 @@ impl Parser {
                 Some(Expr { kind: ExprKind::Nil, span })
             }
             TokenKind::Ident(name) => {
+                if matches!(self.peek_n(1), TokenKind::FatArrow) && self.depth != self.no_arrow {
+                    return self.parse_arrow(span);
+                }
                 self.advance();
                 Some(Expr { kind: ExprKind::Ident(name), span })
             }
+            TokenKind::LParen if self.at_arrow_params() => self.parse_arrow(span),
             TokenKind::LParen => {
                 self.advance(); // (
                 let expr = self.parse_expr()?;
@@ -753,7 +1088,7 @@ impl Parser {
         let mut items = Vec::new();
         self.skip_newlines();
         while !matches!(self.peek(), TokenKind::RBracket | TokenKind::Eof) {
-            items.push(self.parse_expr()?);
+            items.push(self.parse_item()?);
             self.skip_newlines();
             if matches!(self.peek(), TokenKind::Comma) {
                 self.advance();
@@ -772,35 +1107,47 @@ impl Parser {
         let mut entries = Vec::new();
         self.skip_newlines();
         while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
-            let key = match self.peek().clone() {
-                TokenKind::Str(s) => {
-                    self.advance();
-                    MapKey::Str(s)
+            let doc = self.doc();
+            let at = self.peek_span();
+            if self.eat(&TokenKind::Ellipsis) {
+                entries.push((MapKey::Spread, self.parse_expr()?));
+                self.skip_newlines();
+                if self.eat(&TokenKind::Comma) {
+                    self.skip_newlines();
+                    continue;
                 }
-                TokenKind::Ident(name) => {
-                    self.advance();
-                    MapKey::Ident(name)
-                }
-                TokenKind::Int(n) => {
-                    self.advance();
-                    MapKey::Int(n)
-                }
-                TokenKind::Minus if matches!(self.peek_n(1), TokenKind::Int(_)) => {
-                    self.advance(); // -
-                    match self.advance().kind.clone() {
-                        TokenKind::Int(n) => MapKey::Int(-n),
-                        _ => return None,
+                break;
+            }
+            let key = if self.eat(&TokenKind::LBracket) {
+                let k = self.parse_expr()?;
+                self.expect(&TokenKind::RBracket)?;
+                MapKey::Computed(Box::new(k))
+            } else {
+                match self.parse_plain_key() {
+                    Some(k) => k,
+                    None => {
+                        self.synchronize();
+                        return None;
                     }
                 }
+            };
+            // `{name}`은 `{name: name}`의 줄임
+            let short = matches!(self.peek(), TokenKind::Comma | TokenKind::RBrace | TokenKind::Newline);
+            let value = match &key {
+                MapKey::Ident(n) if short => {
+                    if TokenKind::from_keyword(n).is_some() {
+                        self.error_at(at, &format!("'{n}'은 키워드라 값으로 쓸 수 없습니다 — `{n}: 값`으로 쓰세요"));
+                    }
+                    Expr { kind: ExprKind::Ident(n.clone()), span: at }
+                }
                 _ => {
-                    self.error_at(self.peek_span(), "맵 키는 문자열·정수 리터럴 또는 식별자여야 합니다");
-                    self.synchronize();
-                    return None;
+                    self.expect(&TokenKind::Colon)?;
+                    self.skip_newlines();
+                    let mut v = self.parse_expr()?;
+                    attach_doc(&mut v, doc);
+                    v
                 }
             };
-            self.expect(&TokenKind::Colon)?;
-            self.skip_newlines();
-            let value = self.parse_expr()?;
             entries.push((key, value));
             self.skip_newlines();
             if matches!(self.peek(), TokenKind::Comma) {
@@ -890,16 +1237,271 @@ impl Parser {
     }
 
     fn parse_lambda(&mut self, span: Span) -> Option<Expr> {
+        let doc = self.doc();
         self.advance(); // fn
         self.expect(&TokenKind::LParen)?;
-        let (params, param_types, param_defaults) = self.parse_params()?;
+        let params = self.parse_params()?;
         self.expect(&TokenKind::RParen)?;
         let ret_type = self.parse_ret_type()?;
         let body = self.parse_block()?;
-        Some(Expr {
-            kind: ExprKind::Function { name: None, params, param_types, param_defaults, ret_type, body },
-            span,
-        })
+        Some(Expr { kind: params.function(None, ret_type, body, doc), span })
+    }
+
+    /// `(`에서 시작하는 것이 화살표 함수의 매개변수 목록인가: 짝이 맞는 `)` 바로 뒤가 `=>`.
+    fn at_arrow_params(&self) -> bool {
+        // `(` 다음이 매개변수 모양이 아니면 끝까지 훑지 않는다
+        if self.depth == self.no_arrow
+            || !matches!(self.peek_n(1), TokenKind::Ident(_) | TokenKind::RParen | TokenKind::Ellipsis)
+        {
+            return false;
+        }
+        let mut open = 0usize;
+        for i in self.pos..self.tokens.len() {
+            match self.tokens[i].kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => open += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    open -= 1;
+                    if open == 0 {
+                        return matches!(self.tokens.get(i + 1).map(|t| &t.kind), Some(TokenKind::FatArrow));
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// `x => 식`, `(a, b) => 식`, `() => { 문장들 }` (Phase 68)
+    #[inline(never)]
+    fn parse_arrow(&mut self, span: Span) -> Option<Expr> {
+        let params = if self.eat(&TokenKind::LParen) {
+            let p = self.parse_params()?;
+            self.expect(&TokenKind::RParen)?;
+            p
+        } else {
+            let name = self.expect_ident()?;
+            Params { names: vec![name], types: vec![None], defaults: vec![None], docs: vec![None], rest: None }
+        };
+        self.expect(&TokenKind::FatArrow)?;
+        let body = if matches!(self.peek(), TokenKind::LBrace) {
+            self.parse_block()?
+        } else {
+            let e = self.parse_expr()?;
+            let at = e.span;
+            Block { stmts: vec![Stmt { kind: StmtKind::Return(Some(e)), span: at }], span: at }
+        };
+        Some(Expr { kind: params.function(None, None, body, None), span })
+    }
+
+    // =========================================================================
+    // match
+    // =========================================================================
+
+    /// `match 값 { 패턴 [if 조건] => 식 | { 블록 } | return·break·continue·throw }`
+    #[inline(never)]
+    fn parse_match(&mut self, span: Span) -> Option<Expr> {
+        self.advance(); // match
+        let subject = Box::new(self.parse_expr()?);
+        if !self.enter_nest() {
+            self.exit_nest();
+            return None;
+        }
+        let arms = self.parse_match_arms(span);
+        self.exit_nest();
+        Some(Expr { kind: ExprKind::Match { subject, arms: arms? }, span })
+    }
+
+    fn parse_match_arms(&mut self, span: Span) -> Option<Vec<MatchArm>> {
+        self.expect(&TokenKind::LBrace)?;
+        self.skip_newlines();
+        let mut arms = Vec::new();
+        while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
+            let at = self.peek_span();
+            let pattern = self.parse_pattern()?;
+            let guard = if self.eat(&TokenKind::If) {
+                let saved = std::mem::replace(&mut self.no_arrow, self.depth + 1);
+                let g = self.parse_expr();
+                self.no_arrow = saved;
+                Some(g?)
+            } else {
+                None
+            };
+            self.expect(&TokenKind::FatArrow)?;
+            let body = self.parse_arm_body()?;
+            arms.push(MatchArm { pattern, guard, body, span: at });
+            if !self.separator() && !matches!(self.peek(), TokenKind::RBrace) {
+                let found = self.peek().to_string();
+                self.error_at(self.peek_span(), &format!("match 갈래 끝에 줄바꿈 또는 콤마 기대, '{found}' 발견"));
+                self.synchronize();
+                return None;
+            }
+        }
+        self.expect(&TokenKind::RBrace)?;
+        if arms.is_empty() {
+            self.error_at(span, "match에는 갈래가 하나 이상 필요합니다");
+            return None;
+        }
+        Some(arms)
+    }
+
+    fn parse_arm_body(&mut self) -> Option<Block> {
+        let span = self.peek_span();
+        let kind = match self.peek() {
+            TokenKind::LBrace => return self.parse_block(),
+            TokenKind::Break => {
+                self.advance();
+                StmtKind::Break
+            }
+            TokenKind::Continue => {
+                self.advance();
+                StmtKind::Continue
+            }
+            TokenKind::Throw => {
+                self.advance();
+                StmtKind::Throw(self.parse_expr()?)
+            }
+            TokenKind::Return => {
+                self.advance();
+                let none = matches!(self.peek(), TokenKind::Newline | TokenKind::Comma | TokenKind::RBrace);
+                StmtKind::Return(if none { None } else { Some(self.parse_expr()?) })
+            }
+            _ => StmtKind::Expr(self.parse_expr()?),
+        };
+        Some(Block { stmts: vec![Stmt { kind, span }], span })
+    }
+
+    fn parse_pattern(&mut self) -> Option<Pattern> {
+        if !self.enter_nest() {
+            self.exit_nest();
+            return None;
+        }
+        let p = self.parse_pattern_alt();
+        self.exit_nest();
+        p
+    }
+
+    fn parse_pattern_alt(&mut self) -> Option<Pattern> {
+        let span = self.peek_span();
+        self.eat(&TokenKind::Pipe);
+        let mut ps = vec![self.parse_pattern_atom()?];
+        loop {
+            if matches!(self.peek(), TokenKind::Newline) && matches!(self.peek_n(1), TokenKind::Pipe) {
+                self.advance();
+            }
+            if !self.eat(&TokenKind::Pipe) {
+                break;
+            }
+            ps.push(self.parse_pattern_atom()?);
+        }
+        if ps.len() == 1 {
+            return Some(ps.remove(0));
+        }
+        if let Some((n, at)) = ps.iter().find_map(|p| p.binds().first().map(|(n, at)| (n.to_string(), *at))) {
+            self.error_at(
+                at,
+                &format!("`|`로 묶은 패턴에는 이름('{n}')을 담을 수 없습니다 — 갈래를 나누거나 `_`를 쓰세요"),
+            );
+            return None;
+        }
+        Some(Pattern { kind: PatternKind::Or(ps), span })
+    }
+
+    fn parse_pattern_atom(&mut self) -> Option<Pattern> {
+        let span = self.peek_span();
+        if let Some(l) = self.parse_literal() {
+            return Some(Pattern { kind: PatternKind::Lit(l), span });
+        }
+        let kind = match self.peek().clone() {
+            TokenKind::Ident(name) => {
+                self.advance();
+                let bind = (name != "_").then(|| name.clone());
+                if self.eat(&TokenKind::Colon) {
+                    PatternKind::Typed(bind, self.parse_type()?)
+                } else if Prim::from_name(&name).is_some() {
+                    self.error_at(
+                        span,
+                        &format!("타입으로 가르려면 이름을 붙이세요: `v: {name}` (값이 필요 없으면 `_: {name}`)"),
+                    );
+                    return None;
+                } else {
+                    bind.map_or(PatternKind::Wild, PatternKind::Bind)
+                }
+            }
+            TokenKind::LParen => {
+                self.advance();
+                let p = self.parse_pattern()?;
+                self.expect(&TokenKind::RParen)?;
+                return Some(p);
+            }
+            TokenKind::LBracket => {
+                self.advance();
+                let (mut items, mut rest) = (Vec::new(), None);
+                while !matches!(self.peek(), TokenKind::RBracket | TokenKind::Eof) {
+                    if self.eat(&TokenKind::Ellipsis) {
+                        rest = Some(self.parse_rest_name());
+                        self.eat(&TokenKind::Comma);
+                        break;
+                    }
+                    items.push(self.parse_pattern()?);
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                if rest.is_some() && !matches!(self.peek(), TokenKind::RBracket) {
+                    self.error_at(self.peek_span(), "`...나머지`는 리스트 패턴의 맨 끝에만 둘 수 있습니다");
+                    return None;
+                }
+                self.expect(&TokenKind::RBracket)?;
+                PatternKind::List { items, rest }
+            }
+            TokenKind::LBrace => {
+                self.advance();
+                self.skip_newlines();
+                let (mut entries, mut rest) = (Vec::new(), None);
+                while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
+                    if self.eat(&TokenKind::Ellipsis) {
+                        rest = self.parse_rest_name();
+                        self.separator();
+                        break;
+                    }
+                    let at = self.peek_span();
+                    let key = self.parse_plain_key()?;
+                    let p = if self.eat(&TokenKind::Colon) {
+                        self.parse_pattern()?
+                    } else if let MapKey::Ident(n) = &key {
+                        Pattern { kind: PatternKind::Bind(n.clone()), span: at }
+                    } else {
+                        self.error_at(at, "이 키에 맞춰 볼 패턴이 필요합니다: `{\"키\": 패턴}`");
+                        return None;
+                    };
+                    entries.push((key, p));
+                    if !self.separator() {
+                        break;
+                    }
+                }
+                self.expect(&TokenKind::RBrace)?;
+                PatternKind::Map { entries, rest }
+            }
+            k => {
+                self.error_at(
+                    span,
+                    &format!("패턴 기대, '{k}' 발견 (리터럴, 이름, `_`, `이름: 타입`, `[..]`, `{{..}}`)"),
+                );
+                self.synchronize();
+                return None;
+            }
+        };
+        Some(Pattern { kind, span })
+    }
+
+    fn parse_rest_name(&mut self) -> Option<String> {
+        match self.peek().clone() {
+            TokenKind::Ident(n) => {
+                self.advance();
+                (n != "_").then_some(n)
+            }
+            _ => None,
+        }
     }
 
     // =========================================================================
@@ -910,7 +1512,22 @@ impl Parser {
         let mut args = Vec::new();
         self.skip_newlines();
         while !matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
-            args.push(self.parse_expr()?);
+            let arg = match (self.peek().clone(), self.peek_n(1)) {
+                // `이름 = 식`: 이름 있는 인자 (이 자리의 대입식은 괄호로 감싼다)
+                (TokenKind::Ident(name), TokenKind::Eq) => {
+                    let span = self.peek_span();
+                    self.advance();
+                    self.advance();
+                    Expr { kind: ExprKind::NamedArg { name, value: Box::new(self.parse_expr()?) }, span }
+                }
+                _ => self.parse_item()?,
+            };
+            if !matches!(arg.kind, ExprKind::NamedArg { .. })
+                && args.iter().any(|a: &Expr| matches!(a.kind, ExprKind::NamedArg { .. }))
+            {
+                self.error_at(arg.span, "이름 있는 인자 뒤에는 위치 인자를 둘 수 없습니다");
+            }
+            args.push(arg);
             self.skip_newlines();
             if matches!(self.peek(), TokenKind::Comma) {
                 self.advance();
@@ -920,6 +1537,25 @@ impl Parser {
             }
         }
         Some(args)
+    }
+
+    /// 인자·리스트 원소 하나: 식 또는 `...식`
+    fn parse_item(&mut self) -> Option<Expr> {
+        let span = self.peek_span();
+        if self.eat(&TokenKind::Ellipsis) {
+            let e = self.parse_expr()?;
+            return Some(Expr { kind: ExprKind::Spread(Box::new(e)), span });
+        }
+        self.parse_expr()
+    }
+}
+
+/// 선언 바로 위 주석을 함수 리터럴의 설명으로 붙인다.
+fn attach_doc(value: &mut Expr, d: Option<String>) {
+    if let ExprKind::Function(f) = &mut value.kind {
+        if f.doc.is_none() {
+            f.doc = d;
+        }
     }
 }
 
@@ -940,8 +1576,9 @@ fn infix_bp(tok: &TokenKind) -> Option<(u8, u8)> {
         TokenKind::And => Some((5, 6)),
         TokenKind::EqEq | TokenKind::BangEq => Some((7, 8)),
         TokenKind::Lt | TokenKind::LtEq | TokenKind::Gt | TokenKind::GtEq | TokenKind::In => Some((9, 10)),
-        TokenKind::Plus | TokenKind::Minus => Some((11, 12)),
-        TokenKind::Star | TokenKind::Slash | TokenKind::Percent => Some((13, 14)),
+        TokenKind::QQ => Some((12, 11)), // 우결합
+        TokenKind::Plus | TokenKind::Minus => Some((13, 14)),
+        TokenKind::Star | TokenKind::Slash | TokenKind::Percent => Some((15, 16)),
         _ => None,
     }
 }
@@ -962,6 +1599,7 @@ fn token_to_binary_op(tok: &TokenKind) -> BinaryOp {
         TokenKind::And => BinaryOp::And,
         TokenKind::Or => BinaryOp::Or,
         TokenKind::In => BinaryOp::In,
+        TokenKind::QQ => BinaryOp::Coalesce,
         _ => unreachable!("token_to_binary_op: {tok:?}"),
     }
 }
@@ -1148,7 +1786,8 @@ print(\"next\")
             StmtKind::Let { name, value, .. } => {
                 assert_eq!(name, "add");
                 match &value.kind {
-                    ExprKind::Function { name: Some(n), params, .. } => {
+                    ExprKind::Function(f) => {
+                        let (n, params) = (f.name.as_deref().unwrap(), &f.params);
                         assert_eq!(n, "add");
                         assert_eq!(params, &["a", "b"]);
                     }
@@ -1163,7 +1802,8 @@ print(\"next\")
     fn test_anonymous_fn() {
         let e = parse_expr_src("fn(x) { return x }");
         match &e.kind {
-            ExprKind::Function { name: None, params, .. } => {
+            ExprKind::Function(f) if f.name.is_none() => {
+                let params = &f.params;
                 assert_eq!(params, &["x"]);
             }
             _ => panic!("익명 함수 기대"),
@@ -1330,7 +1970,7 @@ print(\"next\")
         let prog = parse("fn f() {\n  return 42\n}");
         match &prog.stmts[0].kind {
             StmtKind::Let { value, .. } => match &value.kind {
-                ExprKind::Function { body, .. } => match &body.stmts[0].kind {
+                ExprKind::Function(f) => match &f.body.stmts[0].kind {
                     StmtKind::Return(Some(e)) => {
                         assert!(matches!(e.kind, ExprKind::Int(42)));
                     }
@@ -1347,7 +1987,8 @@ print(\"next\")
         let prog = parse("fn f() {\n  return\n}");
         match &prog.stmts[0].kind {
             StmtKind::Let { value, .. } => match &value.kind {
-                ExprKind::Function { body, .. } => {
+                ExprKind::Function(f) => {
+                    let body = &f.body;
                     assert!(matches!(body.stmts[0].kind, StmtKind::Return(None)));
                 }
                 _ => panic!(),

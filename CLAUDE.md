@@ -78,11 +78,12 @@ src/
   cycles        순환 참조 수집기 — 후보 상태 벡터에서 trial deletion (src/cycles.rs)
   runtime/      RuntimeError + 채널(BangChannel, try_recv는 select용) + 채널 전송용 데이터 전용 Value
   stdlib/       빌트인 단일 등록 테이블(mod.rs BUILTINS: 이름·인자 수·구현) + 분야별 구현 파일
-                (core/concurrency/string/collections/math/json/time/fs/regex/net/sys/bytes/csv).
+                (core/concurrency/string/collections/math/json/time/fs/regex/net/sys/bytes/csv/types).
                 resolver(이름·인자 수)와 VM(디스패치)이 이 테이블 하나를 읽는다 (Phase 44).
   scheduler     작업 스레드 풀 (Phase 9, 67). 기다리며 막히는 코드는 scheduler::blocking()으로 알린다 — 다른 워커가 대신 돈다
   codegen/      [실험적] AOT C 트랜스파일러(transpile) — 정수·문자열·함수 부분집합, 미지원은 에러
-  typeck/       정적 타입 검사 (Phase 25, bang check 통합)
+  types         런타임 타입 (Phase 68): 표기 → Type, 값 검사·설명(경로)·JSON Schema. 오타 제안(nearest)도 여기
+  typeck        정적 타입 검사 (Phase 25, Phase 68에서 다시 씀). bang check 통합, 확실한 잘못만 보고
   regex/        자체 정규식 엔진 (Phase 21~22, 백트래킹 VM + 캡처)
   pkg/          bang.toml 매니페스트 파서 (Phase 23, bang add/install)
   reactor/      논블로킹 I/O 리액터 (Phase 34, polling 기반; serve_event가 사용)
@@ -828,3 +829,17 @@ Value는 Clone + Send를 만족해야 한다(스레드 이동 가능). 데이터
                타입 에러에 이름, 에러 종류 limit 추가, REPL이 식의 값을 보여 주고 `_`에 담음(여러 줄 입력 결함도 수정).
              회귀: tests/engine_test.rs +18, repl 단위 +2, scheduler 단위 +3. (tests: 502 green 양쪽 feature, clippy 0, 위키 77블록)
              rustfmt.toml(폭 120) 추가, 저장소 전체 cargo fmt 적용 — CI가 cargo fmt --check로 유지한다.
+✅ Phase 68 — 언어 확장: 타입 선언·match·짧은 표기 (사용자 지시: 실 프로젝트·미래 트렌드) — v0.53.0
+             타입(src/types.rs): `type` 선언, `list[T]`·`map[K, V]`·레코드(`{name: str, age?: int}`)·합집합·`T?`·리터럴 타입, 재귀,
+               모듈 간(`m.User` — import 뒤 Op::BindType으로 본문을 채운다). 다시 대입·`+=`·경로 대입도 검사(compiler의 Closed:
+               결과가 늘 맞는 갱신은 제자리, 나머지는 계산→검사→대입). 메시지에 경로(`t.members[1].role`). `float` 자리에 int 허용.
+               끝까지 return이 없으면 nil을 반환 타입으로 검사. 새 값 VmValue::Type(TypeDef).
+             빌트인 135~137: schema(T)→JSON Schema, validate(T, v), fn_info(f)→{name, doc, params, returns}(위 주석 = 설명).
+             문법: match(키워드 — 리터럴·이름:타입·리스트·맵·`|`·if 조건·블록/식/return 갈래), 화살표 `x => …`, 이름 있는 인자, `...` 나머지·
+               펼치기(호출·리스트·맵), `?.`·`?.[ ]`·`??`, finally, 맵 분해, `{name}`·`{[k]: v}`, `.`으로 시작하는 줄 잇기.
+               type·finally는 그 자리에서만 특별한 단어.
+             bang check(src/typeck.rs 다시 씀): 레코드 필드 오타·없는 필드, match 빠진 갈래, 반환 누락, 구조 타입 충돌.
+               이름·타입·필드 오타 제안(types::nearest — 편집 거리). 진단 힌트 추가(struct·switch·await·`? :`·`=> {a: 1}`).
+             ExprKind::Function(Box<Function>)로 분리 — 파서 재귀 프레임이 커져 깊은 중첩에서 스택이 넘치던 것 방지.
+             AOT는 새 문법을 모두 명확한 에러로 거절. fmt는 `.`·`?.`·`|`로 시작하는 줄을 한 단계 들여쓴다.
+             회귀: tests/language_test.rs +16, fmt +1, 스냅샷 +3줄. 문서: SPEC 2·3·4·5·8·9장, llms.txt(138개), 위키, 헌법 수용 기록.

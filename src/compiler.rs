@@ -14,16 +14,18 @@
 //! false이며, 그때는 마지막 명령 하나만 dst를 쓴다 — 계산 도중 에러가 나도 변수는 옛 값을 유지한다.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::ast::*;
-use crate::ast_walk::{assign_root, assigns, children, mentions, walk, Node};
+use crate::ast_walk::{assign_root, assigned_names, assigns, children, mentioned, mentions, walk, Node};
 use crate::lexer::token::Span;
 use crate::omap::{Key, OrderedMap};
 use crate::op::{Arith, Cmp, Op, PathOp, VarKind};
 use crate::ops;
 use crate::stdlib::builtin_index;
-use crate::value::{CompiledFn, MethodSite, ModuleShape, Str, StrObj, UpvalDesc, VmValue};
+use crate::types::{self, Type, TypeDef, NIL};
+use crate::value::{CompiledFn, FnInfo, MethodSite, ModuleShape, ParamInfo, Str, StrObj, UpvalDesc, VmValue};
 
 // ============================================================================
 // 에러
@@ -49,6 +51,8 @@ struct Local {
     name: String,
     reg: u16,
     cell: bool,
+    /// 표기된 타입 — 다시 대입할 때도 검사한다
+    ty: Option<Type>,
 }
 
 /// 지금 컴파일 중인 지점을 둘러싼 블록들 — return/break/continue가 빠져나갈 때 할 일을 안다.
@@ -57,6 +61,10 @@ enum Block_ {
     Scope(usize),
     /// 활성화된 try 핸들러
     Try,
+    /// finally가 있는 try의 안쪽: 빠져나가는 길마다 이 블록을 실행한다
+    Finally(Rc<Block>),
+    /// 에러 때문에 실행 중인 finally 본문: 빠져나가면 보관한 에러를 버린다
+    ErrFinally,
     Parallel,
     Loop {
         breaks: Vec<usize>,
@@ -75,13 +83,15 @@ struct FnCtx {
     consts: Vec<VmValue>,
     const_index: HashMap<ConstKey, u32>,
     methods: Vec<MethodSite>,
-    types: Vec<TypeAnn>,
+    types: Vec<Type>,
+    info: FnInfo,
+    rest: bool,
     upvals: Vec<UpvalDesc>,
     locals: Vec<Local>,
     blocks: Vec<Block_>,
     /// 중첩 함수가 언급하는 이름들 — 이 이름의 지역 변수는 셀에 산다
     captured: HashSet<String>,
-    ret_type: Option<TypeAnn>,
+    ret_type: Option<Type>,
     next: usize,
     max: usize,
 }
@@ -92,10 +102,14 @@ enum ConstKey {
     Float(u64),
     Str(String),
     Builtin(usize),
+    /// 타입 정의의 주소
+    Type(usize),
 }
 
 /// 한 함수가 쓸 수 있는 레지스터 수 (u16 번호에서 여유를 뺀 값)
 const MAX_REGS: usize = 60_000;
+/// 반환값 타입 검사 메시지에 쓰는 이름
+const RETURN_VALUE: &str = "반환값";
 /// 큰 리터럴은 이만큼씩 모아 붙인다
 const LITERAL_CHUNK: usize = 64;
 
@@ -106,7 +120,27 @@ enum Place {
     Up(u16),
     Global(u32),
     Builtin(usize),
+    /// `type` 선언 (상수 풀 번호)
+    Type(u32),
     Unknown,
+}
+
+/// 타입 T인 변수에 `x = x op e`를 제자리에서 해도 되는가.
+enum Closed {
+    /// 결과가 언제나 T에 맞는다
+    Free,
+    /// e가 이 타입이면 결과가 T에 맞는다
+    Check(Type),
+    /// 결과를 봐야 안다
+    No,
+}
+
+/// 다른 모듈의 타입(`모듈.이름`) — import가 실행된 뒤 본문을 채운다.
+struct ExtType {
+    root: String,
+    member: Option<String>,
+    def: Arc<TypeDef>,
+    span: Span,
 }
 
 /// 경로 대입의 한 단계: `[식]` 또는 `.이름`.
@@ -127,6 +161,11 @@ struct Compiler {
     main_regs: HashMap<String, (u16, u32)>,
     /// 프로그램 어디선가 대입되는 이름 (경로 대입의 뿌리 포함)
     assigned: HashSet<String>,
+    /// 이 파일의 `type` 선언
+    types: HashMap<String, Arc<TypeDef>>,
+    ext_types: Vec<ExtType>,
+    /// 최상위 변수에 표기된 타입
+    global_types: HashMap<String, Type>,
     /// 함수들 사이에서 같은 문자열 상수를 나눠 쓴다
     strings: HashMap<String, Str>,
     /// 최상위 return이 향할 자리들 (끝의 내보내기 블록)
@@ -150,6 +189,8 @@ impl FnCtx {
             const_index: HashMap::new(),
             methods: Vec::new(),
             types: Vec::new(),
+            info: FnInfo::default(),
+            rest: false,
             upvals: Vec::new(),
             locals: Vec::new(),
             blocks: Vec::new(),
@@ -169,12 +210,12 @@ impl FnCtx {
 fn collect_captured(nodes: &mut dyn Iterator<Item = Node<'_>>, out: &mut HashSet<String>) {
     for n in nodes {
         walk(n, &mut |n| {
-            let Node::Expr(e @ Expr { kind: ExprKind::Function { .. }, .. }) = n else { return true };
+            let Node::Expr(e @ Expr { kind: ExprKind::Function(_), .. }) = n else { return true };
             children(Node::Expr(e), &mut |c| {
                 walk(c, &mut |x| {
-                    if let Node::Expr(Expr { kind: ExprKind::Ident(id), .. }) = x {
+                    if let Some(id) = mentioned(x) {
                         if !out.contains(id) {
-                            out.insert(id.clone());
+                            out.insert(id.to_string());
                         }
                     }
                     true
@@ -195,6 +236,9 @@ impl Compiler {
             global_vars: Vec::new(),
             main_regs: HashMap::new(),
             assigned: HashSet::new(),
+            types: HashMap::new(),
+            ext_types: Vec::new(),
+            global_types: HashMap::new(),
             strings: HashMap::new(),
             main_returns: Vec::new(),
             repl: false,
@@ -312,6 +356,7 @@ impl Compiler {
             VmValue::Float(x) => Some(ConstKey::Float(x.to_bits())),
             VmValue::Str(s) => Some(ConstKey::Str(s.as_str().to_string())),
             VmValue::Builtin(i) => Some(ConstKey::Builtin(*i)),
+            VmValue::Type(d) => Some(ConstKey::Type(Arc::as_ptr(d) as usize)),
             _ => None,
         };
         if let Some(i) = key.as_ref().and_then(|k| self.cur().const_index.get(k)) {
@@ -360,6 +405,9 @@ impl Compiler {
         if let Some(i) = self.upvalue(top, name) {
             return Place::Up(i);
         }
+        if let Some(d) = self.types.get(name).cloned() {
+            return Place::Type(self.const_id(VmValue::Type(d)));
+        }
         if let Some(&slot) = self.globals.get(name) {
             return match self.main_regs.get(name) {
                 // 아직 선언 전이거나 최상위 코드 밖 — 정상 경로는 리졸버가 먼저 거른다
@@ -404,6 +452,7 @@ impl Compiler {
             Place::Up(i) => Op::GetUp { dst, i },
             Place::Global(slot) => Op::GetGlobal { dst, slot },
             Place::Builtin(i) => Op::LoadK { dst, k: self.const_id(VmValue::Builtin(i)) },
+            Place::Type(k) => Op::LoadK { dst, k },
             Place::Unknown => Op::LoadNil { dst },
         };
         self.emit(op, span);
@@ -417,7 +466,7 @@ impl Compiler {
             Place::Cell(r) => Op::SetCell { src, r },
             Place::Up(i) => Op::SetUp { src, i },
             Place::Global(slot) => Op::SetGlobal { src, slot },
-            Place::Builtin(_) | Place::Unknown => {
+            Place::Builtin(_) | Place::Type(_) | Place::Unknown => {
                 self.error("대입 불가 대상", span);
                 return;
             }
@@ -457,7 +506,7 @@ impl Compiler {
     /// blocks를 바깥쪽 depth개만 남기고 빠져나갈 때 필요한 정리 명령을 낸다 (상태는 그대로 둔다).
     fn emit_exits(&mut self, depth: usize, span: Span) {
         for at in (depth..self.cur().blocks.len()).rev() {
-            match self.cur().blocks[at] {
+            match &self.cur().blocks[at] {
                 Block_::Scope(_) => self.release_cells(at, span),
                 Block_::Try => {
                     self.emit(Op::TryExit, span);
@@ -466,17 +515,42 @@ impl Compiler {
                     self.emit(Op::ParExit, span);
                 }
                 Block_::Loop { .. } => {}
+                Block_::ErrFinally => {
+                    self.emit(Op::DropErr, span);
+                }
+                Block_::Finally(b) => {
+                    let b = b.clone();
+                    self.emit(Op::TryExit, span);
+                    // finally 본문은 try 바깥의 자리에서 실행된다: 안쪽 블록과 변수는 보이지 않는다
+                    let f = self.cur_mut();
+                    let inner = f.blocks.split_off(at);
+                    let start = inner.iter().find_map(|b| if let Block_::Scope(s) = b { Some(*s) } else { None });
+                    let hidden = start.map(|s| f.locals.split_off(s)).unwrap_or_default();
+                    self.block(&b, span);
+                    let f = self.cur_mut();
+                    f.locals.extend(hidden);
+                    f.blocks.extend(inner);
+                }
             }
         }
     }
 
+    /// 에러가 나도 이 함수가 이어질 수 있는 자리인가 (try 또는 finally 안).
+    fn in_try(&self) -> bool {
+        self.cur().blocks.iter().any(|b| matches!(b, Block_::Try | Block_::Finally(_)))
+    }
+
     /// 지역 변수로 쓸 레지스터를 정한다. 값이 준비된 뒤 `declare`를 부른다.
     fn declare(&mut self, name: &str, reg: u16, span: Span) {
+        self.declare_typed(name, reg, None, span);
+    }
+
+    fn declare_typed(&mut self, name: &str, reg: u16, ty: Option<Type>, span: Span) {
         let cell = self.cur().captured.contains(name);
         if cell {
             self.emit(Op::NewCell { r: reg, src: reg }, span);
         }
-        self.cur_mut().locals.push(Local { name: name.to_string(), reg, cell });
+        self.cur_mut().locals.push(Local { name: name.to_string(), reg, cell, ty });
     }
 
     // ============================================================
@@ -504,27 +578,46 @@ impl Compiler {
     fn stmt(&mut self, stmt: &Stmt) {
         let sp = stmt.span;
         match &stmt.kind {
-            StmtKind::Let { name, ty, value } => self.let_stmt(name, *ty, value, sp),
-            StmtKind::LetUnpack { names, value } => {
-                let mark = self.cur().next;
-                let regs: Vec<u16> = names.iter().map(|_| self.alloc()).collect();
-                let src = self.any(value);
-                let base = regs.first().copied().unwrap_or(0);
-                self.emit(Op::Unpack { src, base, n: names.len() as u16 }, sp);
-                self.cur_mut().next = mark + names.len();
-                let mut keep = false;
-                for (name, reg) in names.iter().zip(regs) {
-                    match self.global_target(name) {
-                        Some(p) => self.store_place(p, reg, sp),
-                        None => {
-                            self.declare(name, reg, sp);
-                            keep = true;
-                        }
+            StmtKind::Let { name, ty, value } => {
+                let ty = ty.as_ref().map(|t| self.lower(t));
+                self.let_stmt(name, ty, value, sp);
+                self.bind_types(&[name.as_str()]);
+            }
+            StmtKind::LetUnpack { names, rest, value } => {
+                let all: Vec<&str> = names.iter().chain(rest).map(String::as_str).collect();
+                self.let_many(&all, sp, |c, base| {
+                    let src = c.any(value);
+                    let n = names.len() as u16;
+                    let op = if rest.is_some() { Op::UnpackRest { src, base, n } } else { Op::Unpack { src, base, n } };
+                    c.emit(op, sp);
+                });
+            }
+            StmtKind::LetFields { fields, rest, value } => {
+                let all: Vec<&str> = fields.iter().map(|(_, n)| n).chain(rest).map(String::as_str).collect();
+                self.let_many(&all, sp, |c, base| {
+                    let src = c.any(value);
+                    let keys = c.alloc_n(fields.len());
+                    for (i, (k, _)) in fields.iter().enumerate() {
+                        let key = keys + i as u16;
+                        c.load_key(k, key, sp);
+                        c.emit(Op::Index { dst: base + i as u16, obj: src, key }, sp);
                     }
-                }
-                if !keep {
-                    self.cur_mut().next = mark;
-                }
+                    if rest.is_some() {
+                        let n = fields.len() as u16;
+                        c.emit(Op::MapRest { dst: base + n, src, base: keys, n }, sp);
+                    }
+                });
+            }
+            StmtKind::TypeDecl { name, .. } => {
+                // 최상위에서만 온다 (리졸버가 확인). 값을 전역으로 내보내 다른 모듈이 읽게 한다
+                let (Some(slot), Some(def)) = (self.globals.get(name).copied(), self.types.get(name).cloned()) else {
+                    return;
+                };
+                let mark = self.cur().next;
+                let t = self.alloc();
+                self.load_const(VmValue::Type(def), t, sp);
+                self.emit(Op::SetGlobal { src: t, slot }, sp);
+                self.cur_mut().next = mark;
             }
             StmtKind::Expr(e) => self.effect(e),
             StmtKind::Return(value) => self.return_stmt(value.as_ref(), sp),
@@ -575,20 +668,22 @@ impl Compiler {
                     if is_break { breaks } else { continues }.push(j);
                 }
             }
-            StmtKind::Try { body, catch_var, handler } => {
+            StmtKind::Try { body, catch, finally: None } => self.try_catch(body, catch.as_ref(), sp),
+            StmtKind::Try { body, catch, finally: Some(fin) } => {
                 let mark = self.cur().next;
                 let r = self.alloc();
-                let enter = self.emit(Op::TryEnter { r, off: 0, fin: false }, sp);
-                self.cur_mut().blocks.push(Block_::Try);
-                self.block(body, sp);
+                let enter = self.emit(Op::TryEnter { r, off: 0, fin: true }, sp);
+                self.cur_mut().blocks.push(Block_::Finally(Rc::new(fin.clone())));
+                self.try_catch(body, catch.as_ref(), sp);
                 self.cur_mut().blocks.pop();
                 self.emit(Op::TryExit, sp);
+                self.block(fin, sp);
                 let end = self.emit(Op::Jump { off: 0 }, sp);
                 self.patch(enter);
-                self.begin_scope();
-                self.declare(catch_var, r, sp);
-                self.stmts(&handler.stmts);
-                self.end_scope(sp);
+                self.cur_mut().blocks.push(Block_::ErrFinally);
+                self.block(fin, sp);
+                self.cur_mut().blocks.pop();
+                self.emit(Op::Rethrow, sp);
                 self.patch(end);
                 self.cur_mut().next = mark;
             }
@@ -602,6 +697,152 @@ impl Compiler {
         }
     }
 
+    fn try_catch(&mut self, body: &Block, catch: Option<&(Option<String>, Block)>, sp: Span) {
+        let Some((var, handler)) = catch else { return self.block(body, sp) };
+        let mark = self.cur().next;
+        let r = self.alloc();
+        let enter = self.emit(Op::TryEnter { r, off: 0, fin: false }, sp);
+        self.cur_mut().blocks.push(Block_::Try);
+        self.block(body, sp);
+        self.cur_mut().blocks.pop();
+        self.emit(Op::TryExit, sp);
+        let end = self.emit(Op::Jump { off: 0 }, sp);
+        self.patch(enter);
+        self.begin_scope();
+        if let Some(v) = var {
+            self.declare(v, r, sp);
+        }
+        self.stmts(&handler.stmts);
+        self.end_scope(sp);
+        self.patch(end);
+        self.cur_mut().next = mark;
+    }
+
+    /// 여러 이름을 한꺼번에 선언한다. fill은 이름 순서대로 base부터 값을 채운다.
+    fn let_many(&mut self, names: &[&str], sp: Span, fill: impl FnOnce(&mut Self, u16)) {
+        let mark = self.cur().next;
+        let base = self.alloc_n(names.len());
+        fill(self, base);
+        self.cur_mut().next = mark + names.len();
+        let mut keep = false;
+        for (i, name) in names.iter().enumerate() {
+            let reg = base + i as u16;
+            match self.global_target(name) {
+                Some(p) => self.store_place(p, reg, sp),
+                None => {
+                    self.declare(name, reg, sp);
+                    keep = true;
+                }
+            }
+        }
+        if !keep {
+            self.cur_mut().next = mark;
+        }
+        self.bind_types(names);
+    }
+
+    // ---- 타입 ----
+
+    fn lower(&mut self, t: &TypeExpr) -> Type {
+        let (types, ext) = (&self.types, &self.ext_types);
+        let mut unknown = None;
+        let out = types::lower(t, &mut |t| {
+            let (root, member) = match &t.kind {
+                TypeKind::Name(n) => (n, None),
+                TypeKind::Member(m, n) => (m, Some(n)),
+                _ => return None,
+            };
+            if let (None, Some(d)) = (member, types.get(root)) {
+                return Some(d.clone());
+            }
+            let found = ext.iter().find(|e| e.root == *root && e.member.as_ref() == member);
+            if found.is_none() {
+                unknown = Some((t.to_string(), t.span));
+            }
+            found.map(|e| e.def.clone())
+        });
+        if let Some((name, span)) = unknown {
+            self.error(format!("알 수 없는 타입: '{name}'"), span);
+        }
+        out
+    }
+
+    /// 프로그램의 모든 타입 선언과 다른 모듈의 타입을 모은다. 선언 순서와 상관없이 서로를 가리킬 수 있다.
+    fn declare_types(&mut self, stmts: &[Stmt]) {
+        for s in stmts {
+            if let StmtKind::TypeDecl { name, doc, .. } = &s.kind {
+                self.types.insert(name.clone(), TypeDef::new(name, doc.clone()));
+            }
+        }
+        for s in stmts {
+            walk(Node::Stmt(s), &mut |n| {
+                let Node::Type(t) = n else { return true };
+                let (root, member) = match &t.kind {
+                    TypeKind::Name(n) if !self.types.contains_key(n) => (n, None),
+                    TypeKind::Member(m, n) => (m, Some(n)),
+                    _ => return true,
+                };
+                if !self.ext_types.iter().any(|e| e.root == *root && e.member.as_ref() == member) {
+                    let def = TypeDef::new(&t.to_string(), None);
+                    let ext = ExtType { root: root.clone(), member: member.cloned(), def, span: t.span };
+                    self.ext_types.push(ext);
+                }
+                true
+            });
+        }
+        for s in stmts {
+            if let StmtKind::TypeDecl { name, ty, .. } = &s.kind {
+                let t = self.lower(ty);
+                if let Some(d) = self.types.get(name) {
+                    d.define(t);
+                }
+            }
+        }
+    }
+
+    /// 방금 최상위 변수 names가 정해졌다 — 그 변수에서 오는 타입들의 본문을 채운다.
+    fn bind_types(&mut self, names: &[&str]) {
+        if self.ext_types.is_empty() || !self.at_top() {
+            return;
+        }
+        let todo: Vec<_> = self
+            .ext_types
+            .iter()
+            .filter(|e| names.contains(&e.root.as_str()))
+            .map(|e| (e.root.clone(), e.member.clone(), e.def.clone(), e.span))
+            .collect();
+        for (root, member, def, sp) in todo {
+            let mark = self.cur().next;
+            let src = self.alloc();
+            let p = self.resolve(&root);
+            self.load_place(p, src, sp);
+            if let Some(m) = member {
+                self.field(src, src, &m, sp);
+            }
+            let k = self.const_id(VmValue::Type(def));
+            self.emit(Op::BindType { src, k }, sp);
+            self.cur_mut().next = mark;
+        }
+    }
+
+    /// 변수에 표기된 타입.
+    fn declared_type(&self, name: &str) -> Option<Type> {
+        for f in self.fns.iter().rev() {
+            if let Some(l) = f.local(name) {
+                return l.ty.clone();
+            }
+        }
+        self.global_types.get(name).cloned()
+    }
+
+    fn type_id(&mut self, t: &Type) -> u16 {
+        let types = &mut self.cur_mut().types;
+        types.iter().position(|x| x.same(t)).unwrap_or_else(|| {
+            types.push(t.clone());
+            types.len() - 1
+        }) as u16
+    }
+
     fn end_loop(&mut self) -> (Vec<usize>, Vec<usize>) {
         match self.cur_mut().blocks.pop() {
             Some(Block_::Loop { breaks, continues }) => (breaks, continues),
@@ -609,41 +850,46 @@ impl Compiler {
         }
     }
 
+    /// 최상위 선언이 전역이 되는 자리인가 (parallel 블록 안의 선언도 바깥에 보인다).
+    fn at_top(&self) -> bool {
+        self.in_main() && !self.cur().blocks.iter().any(|b| !matches!(b, Block_::Parallel))
+    }
+
     /// 최상위(깊이 1) 선언이면 그 저장 위치. 지역 선언이면 None.
     fn global_target(&mut self, name: &str) -> Option<Place> {
-        if !self.in_main() || self.cur().blocks.iter().any(|b| !matches!(b, Block_::Parallel)) {
+        if !self.at_top() {
             return None;
         }
         if let Some((reg, _)) = self.main_regs.get(name).copied() {
             if self.cur().local(name).is_none() {
-                self.cur_mut().locals.push(Local { name: name.to_string(), reg, cell: false });
+                let ty = self.global_types.get(name).cloned();
+                self.cur_mut().locals.push(Local { name: name.to_string(), reg, cell: false, ty });
             }
             return Some(Place::Reg(reg));
         }
         self.globals.get(name).map(|s| Place::Global(*s))
     }
 
-    fn let_stmt(&mut self, name: &str, ty: Option<TypeAnn>, value: &Expr, sp: Span) {
-        let is_global = self.in_main() && !self.cur().blocks.iter().any(|b| !matches!(b, Block_::Parallel));
+    fn let_stmt(&mut self, name: &str, ty: Option<Type>, value: &Expr, sp: Span) {
         let mark = self.cur().next;
-        if is_global {
+        if self.at_top() {
             if let Some((reg, _)) = self.main_regs.get(name).copied() {
                 // 다시 선언하는 경우 값 계산이 옛 값을 볼 수 있다 (let x = x + 1)
                 let fresh = self.cur().local(name).is_none();
                 if ty.is_none() || fresh {
                     self.expr(value, reg, fresh);
-                    self.check_type(reg, ty, Some(name), sp);
+                    self.check_type(reg, ty.as_ref(), name, sp);
                 } else {
                     let t = self.alloc();
                     self.expr(value, t, true);
-                    self.check_type(t, ty, Some(name), sp);
+                    self.check_type(t, ty.as_ref(), name, sp);
                     self.emit(Op::Take { dst: reg, src: t }, sp);
                 }
                 self.global_target(name);
             } else if let Some(slot) = self.globals.get(name).copied() {
                 let t = self.alloc();
                 self.expr(value, t, true);
-                self.check_type(t, ty, Some(name), sp);
+                self.check_type(t, ty.as_ref(), name, sp);
                 self.emit(Op::SetGlobal { src: t, slot }, sp);
             }
             self.cur_mut().next = mark;
@@ -651,7 +897,7 @@ impl Compiler {
         }
         let reg = self.alloc();
         // 이름 있는 지역 함수는 본문이 자기 이름을 볼 수 있어야 한다 → 셀을 먼저 만든다
-        let recursive = matches!(&value.kind, ExprKind::Function { name: Some(f), .. } if f == name)
+        let recursive = matches!(&value.kind, ExprKind::Function(f) if f.name.as_deref() == Some(name))
             && self.cur().captured.contains(name);
         if recursive {
             self.emit(Op::LoadUndef { dst: reg }, sp);
@@ -661,26 +907,25 @@ impl Compiler {
             self.emit(Op::SetCell { src: t, r: reg }, sp);
         } else {
             self.expr(value, reg, true);
-            self.check_type(reg, ty, Some(name), sp);
-            self.declare(name, reg, sp);
+            self.check_type(reg, ty.as_ref(), name, sp);
+            self.declare_typed(name, reg, ty, sp);
         }
         self.cur_mut().next = reg as usize + 1;
     }
 
-    fn check_type(&mut self, r: u16, ty: Option<TypeAnn>, what: Option<&str>, sp: Span) {
-        let Some(t) = ty.filter(|t| *t != TypeAnn::Any) else { return };
-        let what = what.map_or(0, |w| self.str_id(w) + 1);
-        let types = &mut self.cur_mut().types;
-        let t = types.iter().position(|x| *x == t).unwrap_or_else(|| {
-            types.push(t);
-            types.len() - 1
-        }) as u16;
+    /// what = 무엇을 검사하는지 (변수 이름 등, 메시지용).
+    fn check_type(&mut self, r: u16, ty: Option<&Type>, what: &str, sp: Span) {
+        let Some(t) = ty.filter(|t| !t.is_any()) else { return };
+        let what = self.str_id(what) + 1;
+        let t = self.type_id(t);
         self.emit(Op::CheckType { r, t, what }, sp);
     }
 
     fn return_stmt(&mut self, value: Option<&Expr>, sp: Span) {
         let mark = self.cur().next;
-        let ret_type = self.cur().ret_type;
+        let ret_type = self.cur().ret_type.clone();
+        // finally가 끼어 있으면 돌려줄 값을 먼저 확정해 두고 (변수가 바뀌어도 그대로) 정리 코드를 실행한다
+        let finally = self.cur().blocks.iter().any(|b| matches!(b, Block_::Finally(_) | Block_::ErrFinally));
         let src = match value {
             None if ret_type.is_none() => None,
             None => {
@@ -688,13 +933,18 @@ impl Compiler {
                 self.emit(Op::LoadNil { dst: t }, sp);
                 Some(t)
             }
+            Some(e) if finally => {
+                let t = self.alloc();
+                self.expr(e, t, true);
+                Some(t)
+            }
             Some(e) => {
-                let can_move = !self.in_main() && !self.cur().blocks.iter().any(|b| matches!(b, Block_::Try));
+                let can_move = !self.in_main() && !self.in_try();
                 Some(self.any_moving(e, can_move))
             }
         };
         if let Some(src) = src {
-            self.check_type(src, ret_type, None, sp);
+            self.check_type(src, ret_type.as_ref(), RETURN_VALUE, sp);
         }
         if self.in_main() {
             // 최상위 return: 값은 버리고 끝의 내보내기 블록으로
@@ -702,6 +952,9 @@ impl Compiler {
             let j = self.emit(Op::Jump { off: 0 }, sp);
             self.main_returns.push(j);
         } else {
+            if finally {
+                self.emit_exits(0, sp);
+            }
             self.emit(src.map_or(Op::ReturnNil, |src| Op::Return { src }), sp);
         }
         self.cur_mut().next = mark;
@@ -754,9 +1007,9 @@ impl Compiler {
                 // 반복마다 새 변수: 클로저가 붙잡아도 다음 반복에 바뀌지 않는다
                 let r = self.alloc();
                 self.emit(Op::NewCell { r, src }, sp);
-                self.cur_mut().locals.push(Local { name: v.clone(), reg: r, cell: true });
+                self.cur_mut().locals.push(Local { name: v.clone(), reg: r, cell: true, ty: None });
             } else {
-                self.cur_mut().locals.push(Local { name: v.clone(), reg: src, cell: false });
+                self.cur_mut().locals.push(Local { name: v.clone(), reg: src, cell: false, ty: None });
             }
         }
         self.block(body, sp);
@@ -897,6 +1150,7 @@ impl Compiler {
                 self.call(callee, args, t, true, None, e.span);
                 self.emit(Op::Release { r: t }, e.span);
             }
+            ExprKind::Match { subject, arms } => self.match_expr(subject, arms, None, e.span),
             _ => {
                 let t = self.alloc();
                 self.expr(e, t, true);
@@ -1013,9 +1267,30 @@ impl Compiler {
                 self.deliver(t, dst, sp);
             }
 
-            ExprKind::Function { name, params, param_types, param_defaults, ret_type, body } => {
-                self.function(name.clone(), params, param_types, param_defaults, *ret_type, body, dst, sp);
+            ExprKind::OptField { target, name } => {
+                let obj = self.any(target);
+                let key = self.alloc();
+                self.load_const(VmValue::str(name.as_str()), key, sp);
+                self.emit(Op::IndexOpt { dst, obj, key, nil_ok: true }, sp);
             }
+
+            ExprKind::OptIndex { target, index } => {
+                let obj = self.operand(target, index);
+                let key = self.any(index);
+                self.emit(Op::IndexOpt { dst, obj, key, nil_ok: true }, sp);
+            }
+
+            ExprKind::Match { subject, arms } => {
+                let t = self.scratch(dst, fresh);
+                self.match_expr(subject, arms, Some(t), sp);
+                self.deliver(t, dst, sp);
+            }
+
+            // 파서는 인자·리스트 원소 자리에만 만들고, 그 자리들은 따로 처리한다
+            ExprKind::Spread(_) => self.error("`...`는 호출 인자·리스트·맵 안에서만 쓸 수 있습니다", sp),
+            ExprKind::NamedArg { .. } => self.error("이름 있는 인자는 호출에서만 쓸 수 있습니다", sp),
+
+            ExprKind::Function(f) => self.function(f, dst, sp),
 
             ExprKind::Spawn(inner) => self.spawn(inner, dst, sp),
 
@@ -1051,6 +1326,28 @@ impl Compiler {
             self.expr(left, t, true);
             let j = self
                 .emit(if op == BinaryOp::And { Op::AndJump { a: t, off: 0 } } else { Op::OrJump { a: t, off: 0 } }, sp);
+            self.expr(right, t, true);
+            self.patch(j);
+            return self.deliver(t, dst, sp);
+        }
+        if op == BinaryOp::Coalesce {
+            let t = self.scratch(dst, fresh);
+            // `m.k ?? d`, `m[k] ?? d`: 없는 키도 nil로 본다
+            match &left.kind {
+                ExprKind::Field { target, name } => {
+                    let obj = self.any(target);
+                    let key = self.alloc();
+                    self.load_const(VmValue::str(name.as_str()), key, left.span);
+                    self.emit(Op::IndexOpt { dst: t, obj, key, nil_ok: false }, left.span);
+                }
+                ExprKind::Index { target, index } => {
+                    let obj = self.operand(target, index);
+                    let key = self.any(index);
+                    self.emit(Op::IndexOpt { dst: t, obj, key, nil_ok: false }, left.span);
+                }
+                _ => self.expr(left, t, true),
+            }
+            let j = self.emit(Op::JumpSome { a: t, off: 0 }, sp);
             self.expr(right, t, true);
             self.patch(j);
             return self.deliver(t, dst, sp);
@@ -1100,13 +1397,7 @@ impl Compiler {
             },
             None => {
                 let b = self.any(right);
-                match op {
-                    Arith::Add => Op::Add { dst, a, b },
-                    Arith::Sub => Op::Sub { dst, a, b },
-                    Arith::Mul => Op::Mul { dst, a, b },
-                    Arith::Div => Op::Div { dst, a, b },
-                    Arith::Mod => Op::Mod { dst, a, b },
-                }
+                arith_op(op, dst, a, b)
             }
         };
         self.emit(op, sp);
@@ -1131,6 +1422,20 @@ impl Compiler {
             return;
         }
         let sp = e.span;
+        if has_spread(items) {
+            let list = self.scratch(dst, fresh);
+            self.emit(Op::MakeList { dst: list, base: 0, n: 0 }, sp);
+            self.append_items(items, |c, op| {
+                c.emit(
+                    match op {
+                        Item::Values { base, n } => Op::ListPush { list, base, n },
+                        Item::Spread { src } => Op::ListExtend { list, src },
+                    },
+                    sp,
+                );
+            });
+            return self.deliver(list, dst, sp);
+        }
         if items.len() <= LITERAL_CHUNK {
             let base = self.alloc_n(items.len());
             for (i, x) in items.iter().enumerate() {
@@ -1151,6 +1456,44 @@ impl Compiler {
         self.deliver(list, dst, sp);
     }
 
+    /// 펼치기가 섞인 나열을 앞에서부터: 값들은 묶음으로, `...식`은 하나씩 add에 넘긴다.
+    fn append_items(&mut self, items: &[Expr], mut add: impl FnMut(&mut Self, Item)) {
+        let mark = self.cur().next;
+        let mut i = 0;
+        while i < items.len() {
+            if let ExprKind::Spread(x) = &items[i].kind {
+                let src = self.alloc();
+                self.expr(x, src, true);
+                let at = self.here();
+                add(self, Item::Spread { src });
+                // 에러 위치는 펼친 식
+                if let Some(s) = self.cur_mut().spans.get_mut(at) {
+                    *s = x.span;
+                }
+                i += 1;
+            } else {
+                let n = items[i..].iter().take(LITERAL_CHUNK).take_while(|x| !is_spread(x)).count();
+                let base = self.alloc_n(n);
+                for (j, x) in items[i..i + n].iter().enumerate() {
+                    self.expr(x, base + j as u16, true);
+                }
+                add(self, Item::Values { base, n: n as u16 });
+                i += n;
+            }
+            self.cur_mut().next = mark;
+        }
+    }
+
+    /// 리터럴 키를 레지스터에.
+    fn load_key(&mut self, k: &MapKey, dst: u16, sp: Span) {
+        match k {
+            MapKey::Int(n) => self.load_const(VmValue::Int(*n), dst, sp),
+            MapKey::Str(s) | MapKey::Ident(s) => self.load_const(VmValue::str(s.as_str()), dst, sp),
+            MapKey::Computed(e) => self.expr(e, dst, true),
+            MapKey::Spread => self.error("여기서는 펼치기를 쓸 수 없습니다", sp),
+        }
+    }
+
     fn map_literal(&mut self, e: &Expr, entries: &[(MapKey, Expr)], dst: u16, fresh: bool) {
         if self.const_table(e, entries.len(), dst) {
             return;
@@ -1159,13 +1502,33 @@ impl Compiler {
         let fill = |c: &mut Self, base: u16, chunk: &[(MapKey, Expr)]| {
             for (i, (k, v)) in chunk.iter().enumerate() {
                 let r = base + 2 * i as u16;
-                match k {
-                    MapKey::Int(n) => c.load_const(VmValue::Int(*n), r, sp),
-                    MapKey::Str(s) | MapKey::Ident(s) => c.load_const(VmValue::str(s.as_str()), r, sp),
-                }
+                c.load_key(k, r, sp);
                 c.expr(v, r + 1, true);
             }
         };
+        if entries.iter().any(|(k, _)| matches!(k, MapKey::Spread)) {
+            let map = self.scratch(dst, fresh);
+            self.emit(Op::MakeMap { dst: map, base: 0, n: 0 }, sp);
+            let mut rest = entries;
+            while let Some((k, v)) = rest.first() {
+                let mark = self.cur().next;
+                let taken = if matches!(k, MapKey::Spread) {
+                    let src = self.alloc();
+                    self.expr(v, src, true);
+                    self.emit(Op::MapExtend { map, src }, v.span);
+                    1
+                } else {
+                    let n = rest.iter().take(LITERAL_CHUNK).take_while(|(k, _)| !matches!(k, MapKey::Spread)).count();
+                    let base = self.alloc_n(2 * n);
+                    fill(self, base, &rest[..n]);
+                    self.emit(Op::MapInsert { map, base, n: n as u16 }, sp);
+                    n
+                };
+                self.cur_mut().next = mark;
+                rest = &rest[taken..];
+            }
+            return self.deliver(map, dst, sp);
+        }
         if entries.len() <= LITERAL_CHUNK {
             let base = self.alloc_n(2 * entries.len());
             fill(self, base, entries);
@@ -1211,7 +1574,8 @@ impl Compiler {
         self.emit(Op::BuildStr { dst, base, n }, sp);
     }
 
-    /// 블록을 값으로: 마지막 문장은 식이어야 하며 그 값이 dst에 남는다 (if 식). dst는 자유롭게 써도 된다.
+    /// 블록을 값으로: 마지막 문장의 값이 dst에 남는다 (if 식·match 갈래). dst는 자유롭게 써도 된다.
+    /// 마지막이 return·throw·break·continue면 값 없이 떠난다.
     fn block_value(&mut self, block: &Block, dst: u16, sp: Span) {
         let mark = self.cur().next;
         self.begin_scope();
@@ -1220,13 +1584,188 @@ impl Compiler {
                 self.stmts(init);
                 match &last.kind {
                     StmtKind::Expr(e) => self.expr(e, dst, true),
-                    _ => self.error("if 식의 각 갈래는 값(식)으로 끝나야 합니다", last.span),
+                    StmtKind::If { cond, then, else_: Some(else_) } => {
+                        let to_else = self.cond_jump(cond, false);
+                        self.block_value(then, dst, last.span);
+                        let end = self.emit(Op::Jump { off: 0 }, last.span);
+                        self.patch_all(to_else);
+                        self.block_value(else_, dst, last.span);
+                        self.patch(end);
+                    }
+                    StmtKind::Return(_) | StmtKind::Throw(_) | StmtKind::Break | StmtKind::Continue => self.stmt(last),
+                    _ => self.error("값이 필요한 갈래는 식으로 끝나야 합니다", last.span),
                 }
             }
-            None => self.error("if 식의 갈래가 비어 있습니다 — 값이 필요합니다", sp),
+            None => self.error("갈래가 비어 있습니다 — 값이 필요합니다 (값이 없으면 nil)", sp),
         }
         self.end_scope(sp);
         self.cur_mut().next = mark;
+    }
+
+    // ============================================================
+    // match
+    // ============================================================
+
+    /// dst가 있으면 갈래의 값을 거기 담고(자유롭게 써도 되는 레지스터), 없으면 문장으로 실행한다.
+    fn match_expr(&mut self, subject: &Expr, arms: &[MatchArm], dst: Option<u16>, sp: Span) {
+        let mark = self.cur().next;
+        // 갈래의 조건식이 대상 변수를 바꿀 수 있으면 사본을 본다
+        let reassigned = |n: &str| arms.iter().any(|a| a.guard.as_ref().is_some_and(|g| assigns(g, n)));
+        let subj = match &subject.kind {
+            ExprKind::Ident(n) if !reassigned(n) => self.any(subject),
+            _ => {
+                let t = self.alloc();
+                self.expr(subject, t, true);
+                t
+            }
+        };
+        let mut ends = Vec::new();
+        let mut closed = false;
+        for (i, arm) in arms.iter().enumerate() {
+            let inner = self.cur().next;
+            self.begin_scope();
+            let mut fails = Vec::new();
+            self.pattern(&arm.pattern, subj, false, &mut fails);
+            if let Some(g) = &arm.guard {
+                fails.extend(self.cond_jump(g, false));
+            }
+            match dst {
+                Some(t) => self.block_value(&arm.body, t, arm.span),
+                None => self.block(&arm.body, arm.span),
+            }
+            self.end_scope(arm.span);
+            self.cur_mut().next = inner;
+            closed = fails.is_empty();
+            if !(closed && i + 1 == arms.len()) {
+                ends.push(self.emit(Op::Jump { off: 0 }, arm.span));
+            }
+            self.patch_all(fails);
+            if closed {
+                break; // 뒤의 갈래에는 도달할 수 없다 (리졸버가 경고한다)
+            }
+        }
+        if !closed {
+            self.emit(Op::NoMatch { a: subj }, sp);
+        }
+        self.patch_all(ends);
+        self.cur_mut().next = mark;
+    }
+
+    /// R[a]가 패턴에 맞는지 보고 이름을 담는다. 맞지 않으면 이동하는 명령들을 fails에 넣는다.
+    /// own이면 a는 이 패턴만 쓰는 임시 레지스터라 변수로 그대로 삼을 수 있다.
+    fn pattern(&mut self, p: &Pattern, a: u16, own: bool, fails: &mut Vec<usize>) {
+        let sp = p.span;
+        match &p.kind {
+            PatternKind::Wild => {}
+            PatternKind::Bind(name) => self.pattern_bind(name, a, own, sp),
+            PatternKind::Lit(Literal::Nil) => fails.push(self.emit(Op::JumpSome { a, off: 0 }, sp)),
+            PatternKind::Lit(l) => {
+                let id = self.const_id(types::lit_value(l));
+                let op = match u16::try_from(id) {
+                    Ok(k) => Op::JumpEqK { a, k, off: 0, want: false },
+                    Err(_) => {
+                        let b = self.alloc();
+                        self.emit(Op::LoadK { dst: b, k: id }, sp);
+                        Op::JumpEq { a, b, off: 0, want: false }
+                    }
+                };
+                fails.push(self.emit(op, sp));
+            }
+            PatternKind::Typed(name, ty) => {
+                let ty = self.lower(ty);
+                if !ty.is_any() {
+                    let t = self.type_id(&ty);
+                    self.pattern_test(fails, sp, |dst| Op::IsType { dst, a, t });
+                }
+                if let Some(n) = name {
+                    self.pattern_bind(n, a, own, sp);
+                }
+            }
+            PatternKind::List { items, rest } => {
+                let n = items.len() as u16;
+                self.pattern_test(fails, sp, |dst| Op::IsList { dst, a, n, exact: rest.is_none() });
+                for (i, x) in items.iter().enumerate() {
+                    if matches!(x.kind, PatternKind::Wild) {
+                        continue;
+                    }
+                    let r = self.alloc();
+                    self.emit(Op::LoadInt { dst: r, v: i as i32 }, x.span);
+                    self.emit(Op::Index { dst: r, obj: a, key: r }, x.span);
+                    self.pattern(x, r, true, fails);
+                }
+                if let Some(Some(name)) = rest {
+                    let r = self.alloc();
+                    let mark = self.cur().next;
+                    let base = self.alloc_n(2);
+                    self.emit(Op::LoadInt { dst: base, v: n as i32 }, sp);
+                    self.emit(Op::LoadNil { dst: base + 1 }, sp);
+                    self.emit(Op::Slice { dst: r, obj: a, base }, sp);
+                    self.cur_mut().next = mark;
+                    self.declare(name, r, sp);
+                }
+            }
+            PatternKind::Map { entries, rest } => {
+                let t = self.type_id(&Type::Prim(Prim::Map));
+                self.pattern_test(fails, sp, |dst| Op::IsType { dst, a, t });
+                for (key, x) in entries {
+                    let r = self.alloc();
+                    let v = match key {
+                        MapKey::Int(n) => VmValue::Int(*n),
+                        k => VmValue::str(k.as_str()),
+                    };
+                    let id = self.const_id(v);
+                    let Ok(k) = u16::try_from(id) else { return self.error("상수가 너무 많습니다", sp) };
+                    fails.push(self.emit(Op::MapGetOr { dst: r, a, k, off: 0 }, x.span));
+                    self.pattern(x, r, true, fails);
+                }
+                if let Some(name) = rest {
+                    let r = self.alloc();
+                    let mark = self.cur().next;
+                    let base = self.alloc_n(entries.len());
+                    for (i, (k, _)) in entries.iter().enumerate() {
+                        self.load_key(k, base + i as u16, sp);
+                    }
+                    self.emit(Op::MapRest { dst: r, src: a, base, n: entries.len() as u16 }, sp);
+                    self.cur_mut().next = mark;
+                    self.declare(name, r, sp);
+                }
+            }
+            PatternKind::Or(ps) => {
+                let mut hits = Vec::new();
+                for (i, p) in ps.iter().enumerate() {
+                    let mut miss = Vec::new();
+                    let mark = self.cur().next;
+                    self.pattern(p, a, false, &mut miss);
+                    self.cur_mut().next = mark;
+                    if i + 1 == ps.len() {
+                        fails.extend(miss);
+                    } else {
+                        hits.push(self.emit(Op::Jump { off: 0 }, sp));
+                        self.patch_all(miss);
+                    }
+                }
+                self.patch_all(hits);
+            }
+        }
+    }
+
+    fn pattern_test(&mut self, fails: &mut Vec<usize>, sp: Span, op: impl FnOnce(u16) -> Op) {
+        let mark = self.cur().next;
+        let t = self.alloc();
+        self.emit(op(t), sp);
+        fails.push(self.emit(Op::JumpF { a: t, off: 0 }, sp));
+        self.cur_mut().next = mark;
+    }
+
+    fn pattern_bind(&mut self, name: &str, a: u16, own: bool, sp: Span) {
+        let r = if own {
+            a
+        } else {
+            let r = self.alloc();
+            self.emit(Op::Move { dst: r, src: a }, sp);
+            r
+        };
+        self.declare(name, r, sp);
     }
 
     // ============================================================
@@ -1247,19 +1786,92 @@ impl Compiler {
         }
     }
 
+    fn method_site(&mut self, name: &str, discard: bool) -> u32 {
+        let builtin = builtin_index(name);
+        let useless = discard && crate::resolver::PURE_BUILTINS.contains(&name);
+        let name = self.intern(name);
+        let methods = &mut self.cur_mut().methods;
+        methods.push(MethodSite { name, builtin, useless });
+        methods.len() as u32 - 1
+    }
+
+    /// `...식`이나 `이름 = 식`이 섞인 호출: 인자를 리스트와 맵으로 모아 넘긴다.
+    fn call_spread(&mut self, callee: &Expr, args: &[Expr], dst: u16, discard: bool, sp: Span) {
+        let base = self.alloc_n(3);
+        let (list, named) = (base + 1, base + 2);
+        match &callee.kind {
+            ExprKind::Field { target, name } => {
+                self.expr(target, base, true);
+                let site = self.method_site(name, discard);
+                self.emit(Op::LoadMethod { base, site }, sp);
+            }
+            _ => {
+                self.expr(callee, base, true);
+                self.emit(Op::MakeList { dst: list, base: 0, n: 0 }, sp);
+            }
+        }
+        self.emit(Op::LoadNil { dst: named }, sp);
+        let split = args.iter().position(|a| matches!(a.kind, ExprKind::NamedArg { .. })).unwrap_or(args.len());
+        self.append_items(&args[..split], |c, op| {
+            c.emit(
+                match op {
+                    Item::Values { base, n } => Op::ListPush { list, base, n },
+                    Item::Spread { src } => Op::ArgExtend { args: list, src },
+                },
+                sp,
+            );
+        });
+        let mut entries: Vec<(&str, &Expr)> = Vec::new();
+        for a in &args[split..] {
+            let ExprKind::NamedArg { name, value } = &a.kind else { continue };
+            if entries.iter().any(|(n, _)| n == name) {
+                self.error(format!("이름 있는 인자 '{name}'이(가) 두 번 전달됨"), a.span);
+            }
+            entries.push((name, value));
+        }
+        for chunk in entries.chunks(LITERAL_CHUNK) {
+            let mark = self.cur().next;
+            let r = self.alloc();
+            let at = self.alloc_n(2 * chunk.len());
+            for (i, (n, v)) in chunk.iter().enumerate() {
+                self.load_const(VmValue::str(*n), at + 2 * i as u16, sp);
+                self.expr(v, at + 2 * i as u16 + 1, true);
+            }
+            self.emit(Op::MakeMap { dst: r, base: at, n: chunk.len() as u16 }, sp);
+            self.emit(Op::ArgExtend { args: list, src: r }, sp);
+            self.cur_mut().next = mark;
+        }
+        self.emit(Op::CallSpread { dst, base }, sp);
+    }
+
     fn call(&mut self, callee: &Expr, args: &[Expr], dst: u16, discard: bool, moved: Option<u16>, sp: Span) {
+        // x?.f(args): x가 nil이면 인자를 계산하지 않고 nil
+        if let ExprKind::OptField { target, name } = &callee.kind {
+            let x = self.alloc();
+            self.expr(target, x, true);
+            let none = self.emit(Op::JumpNil { a: x, off: 0 }, sp);
+            // 이미 계산한 대상을 이름 없는 지역 변수로 두고 평범한 메서드 호출로
+            let hidden = Expr { kind: ExprKind::Ident(HIDDEN.into()), span: target.span };
+            self.cur_mut().locals.push(Local { name: HIDDEN.into(), reg: x, cell: false, ty: None });
+            let field = ExprKind::Field { target: Box::new(hidden), name: name.clone() };
+            self.call(&Expr { kind: field, span: callee.span }, args, dst, discard, Some(x), sp);
+            self.cur_mut().locals.pop();
+            let end = self.emit(Op::Jump { off: 0 }, sp);
+            self.patch(none);
+            self.emit(Op::LoadNil { dst }, sp);
+            self.patch(end);
+            return;
+        }
+        if args.iter().any(|a| is_spread(a) || matches!(a.kind, ExprKind::NamedArg { .. })) {
+            return self.call_spread(callee, args, dst, discard, sp);
+        }
         // x.f(args) — 맵의 키 f가 우선, 아니면 내장 함수 f(x, args)
         if let ExprKind::Field { target, name } = &callee.kind {
             if args.len() < u8::MAX as usize {
                 let base = self.alloc_n(args.len() + 1);
                 self.args(std::slice::from_ref(target), base, moved);
                 self.args(args, base + 1, moved);
-                let builtin = builtin_index(name);
-                let useless = discard && crate::resolver::PURE_BUILTINS.contains(&name.as_str());
-                let name = self.intern(name);
-                let methods = &mut self.cur_mut().methods;
-                methods.push(MethodSite { name, builtin, useless });
-                let site = methods.len() as u32 - 1;
+                let site = self.method_site(name, discard);
                 self.emit(Op::CallMethod { dst, base, argc: args.len() as u8, site }, sp);
                 return;
             }
@@ -1324,7 +1936,8 @@ impl Compiler {
         // spawn f(a, b): 호출 대상과 인자는 지금 계산하고, 호출만 새 작업에서
         if let ExprKind::Call { callee, args } = &inner.kind {
             let direct = match &callee.kind {
-                ExprKind::Field { .. } => false,
+                ExprKind::Field { .. } | ExprKind::OptField { .. } => false,
+                _ if args.iter().any(|a| is_spread(a) || matches!(a.kind, ExprKind::NamedArg { .. })) => false,
                 ExprKind::Ident(n) => !matches!(self.resolve(n), Place::Builtin(_)),
                 _ => true,
             };
@@ -1349,9 +1962,18 @@ impl Compiler {
         names.retain(|n| matches!(self.resolve(n), Place::Reg(_) | Place::Cell(_) | Place::Up(_)));
         let body = Block { stmts: vec![Stmt { kind: StmtKind::Return(Some(inner.clone())), span: sp }], span: sp };
         let base = self.alloc_n(names.len() + 1);
-        let none = vec![None; names.len()];
-        let no_defaults = vec![None; names.len()];
-        self.function(None, &names, &none, &no_defaults, None, &body, base, sp);
+        let thunk = Function {
+            name: None,
+            param_types: vec![None; names.len()],
+            param_defaults: vec![None; names.len()],
+            param_docs: vec![None; names.len()],
+            params: names.clone(),
+            ret_type: None,
+            rest: None,
+            doc: None,
+            body,
+        };
+        self.function(&thunk, base, sp);
         for (i, n) in names.iter().enumerate() {
             let p = self.resolve(n);
             self.load_place(p, base + 1 + i as u16, sp);
@@ -1372,7 +1994,7 @@ impl Compiler {
                     Place::Unknown => {
                         self.undefined(name, sp);
                     }
-                    Place::Builtin(_) => {
+                    Place::Builtin(_) | Place::Type(_) => {
                         self.error("대입 불가 대상", sp);
                     }
                     Place::Reg(x) => {
@@ -1388,6 +2010,9 @@ impl Compiler {
                         }
                     }
                 }
+            }
+            ExprKind::OptField { .. } | ExprKind::OptIndex { .. } => {
+                self.error("`?.`에는 대입할 수 없습니다 — nil이 아님을 확인한 뒤 `.`로 대입하세요", sp);
             }
             ExprKind::Index { .. } | ExprKind::Field { .. } => {
                 let same_path = |e: &Expr| matches!(e.kind, ExprKind::Index { .. } | ExprKind::Field { .. });
@@ -1417,7 +2042,7 @@ impl Compiler {
             },
             _ => return None,
         };
-        is_target(list).then_some(v)
+        (is_target(list) && !is_spread(v) && !matches!(v.kind, ExprKind::NamedArg { .. })).then_some(v)
     }
 
     /// 식 v를 계산하는 동안 변수 name이 바뀔 수 없는가.
@@ -1443,18 +2068,42 @@ impl Compiler {
     /// 레지스터에 사는 변수 x에 대입.
     fn assign_reg(&mut self, name: &str, x: u16, value: &Expr, sp: Span) {
         let is_self = |e: &Expr| matches!(&e.kind, ExprKind::Ident(n) if n == name);
+        let ty = self.declared_type(name).filter(|t| !t.is_any());
+        // 타입이 있는 변수: 결과가 늘 맞는 갱신은 아래에서 제자리로, 나머지는 검사한 뒤 담는다
+        let mut elem = None;
+        if let Some(t) = &ty {
+            match self.update_kind(t, name, value) {
+                Closed::Free => {}
+                Closed::Check(want) => elem = Some(want),
+                Closed::No => {
+                    let r = self.alloc();
+                    self.expr(value, r, true);
+                    self.check_type(r, Some(t), name, sp);
+                    self.emit(Op::Take { dst: x, src: r }, sp);
+                    return;
+                }
+            }
+        }
         if let Some(v) = self.push_value(value, is_self) {
             if !assigns(v, name) {
                 let base = self.alloc();
                 self.expr(v, base, true);
+                self.check_type(base, elem.as_ref(), name, sp);
                 self.emit(Op::PushVar { slot: x as u32, base, kind: VarKind::Reg }, sp);
                 return;
             }
         }
         if let ExprKind::Binary { op: BinaryOp::Add, left, right } = &value.kind {
             if is_self(left) && !assigns(right, name) && const_eval(value).is_none() {
+                if let Some(want) = &elem {
+                    let r = self.alloc();
+                    self.expr(right, r, true);
+                    self.check_type(r, Some(want), name, sp);
+                    self.emit(Op::Add { dst: x, a: x, b: r }, sp);
+                    return;
+                }
                 if let ExprKind::List(items) = &right.kind {
-                    if (1..=16).contains(&items.len()) {
+                    if (1..=16).contains(&items.len()) && !has_spread(items) {
                         let base = self.alloc_n(items.len());
                         self.args(items, base, None);
                         self.emit(Op::AddList { r: x, base, n: items.len() as u16 }, sp);
@@ -1465,16 +2114,64 @@ impl Compiler {
             }
         }
         // try 안이면 인자를 옮기지 않는다: 호출이 실패했을 때 catch에서 x의 옛 값이 보여야 한다
-        if self.cur().blocks.iter().any(|b| matches!(b, Block_::Try)) {
+        if self.in_try() {
             self.expr(value, x, false);
         } else {
             self.expr_consuming(value, x, false, Some(name));
         }
     }
 
+    /// 타입 t로 표기된 변수 name에 value를 대입할 때 결과를 검사해야 하는지.
+    fn update_kind(&mut self, t: &Type, name: &str, value: &Expr) -> Closed {
+        let is_self = |e: &Expr| matches!(&e.kind, ExprKind::Ident(n) if n == name);
+        let Some(t) = t.resolved() else { return Closed::No };
+        // `T?`인 변수에 연산이 성공했다면 지금 값은 T다
+        let t = match t {
+            Type::Union(ts) => {
+                let mut some = ts.iter().filter(|t| !t.same(&NIL));
+                match (some.next().and_then(Type::resolved), some.next()) {
+                    (Some(t), None) => t,
+                    _ => return Closed::No,
+                }
+            }
+            t => t,
+        };
+        if let Some(v) = self.push_value(value, is_self) {
+            return match t {
+                _ if assigns(v, name) => Closed::No,
+                Type::Prim(Prim::List) => Closed::Free,
+                Type::ListOf(e) => Closed::Check((**e).clone()),
+                _ => Closed::No,
+            };
+        }
+        let ExprKind::Binary { op: BinaryOp::Add, left, right } = &value.kind else { return Closed::No };
+        if !is_self(left) || assigns(right, name) || const_eval(value).is_some() {
+            return Closed::No;
+        }
+        match closed(t, Arith::Add) {
+            Closed::Check(Type::Prim(Prim::Int)) if matches!(const_eval(right), Some(VmValue::Int(_))) => Closed::Free,
+            c => c,
+        }
+    }
+
     /// 셀·바깥 변수·전역에 대입.
     fn assign_shared(&mut self, name: &str, p: Place, value: &Expr, sp: Span) {
         let is_self = |e: &Expr| matches!(&e.kind, ExprKind::Ident(n) if n == name);
+        let ty = self.declared_type(name).filter(|t| !t.is_any());
+        let mut elem = None;
+        if let Some(t) = &ty {
+            match self.update_kind(t, name, value) {
+                Closed::Free => {}
+                Closed::Check(want) => elem = Some(want),
+                Closed::No => {
+                    let r = self.alloc();
+                    self.expr(value, r, true);
+                    self.check_type(r, Some(t), name, sp);
+                    self.store_place(p, r, sp);
+                    return;
+                }
+            }
+        }
         let update = match &value.kind {
             ExprKind::Binary { op: BinaryOp::Add, left, right } if is_self(left) => Some((false, &**right)),
             _ => self.push_value(value, is_self).map(|v| (true, v)),
@@ -1483,6 +2180,7 @@ impl Compiler {
             let base = self.alloc_n(2);
             self.load_place(p, base, sp);
             self.expr(v, base + 1, true);
+            self.check_type(base + 1, elem.as_ref(), name, sp);
             self.emit(if push { Op::PushVar { slot, base, kind } } else { Op::AddVar { slot, base, kind } }, sp);
             return;
         }
@@ -1520,6 +2218,19 @@ impl Compiler {
         let Ok(depth) = u8::try_from(keys.len()) else {
             return self.error("대입 경로가 너무 깊습니다", sp);
         };
+        // 표기된 타입 안쪽에 넣는 값도 검사한다 (`xs[0] = v`, `user.age = v`)
+        let place_type = self.declared_type(root).and_then(|t| type_at(&t, &keys)).filter(|t| !t.is_any());
+        let what = if place_type.is_some() { path_text(target) } else { String::new() };
+        let update = match (op, place_type.as_ref().and_then(Type::resolved)) {
+            (PathOp::Update(arith), Some(t)) => closed(t, arith),
+            (PathOp::Push, Some(Type::ListOf(e))) => Closed::Check((**e).clone()),
+            _ => Closed::Free,
+        };
+        let want_type = match (op, &update) {
+            (PathOp::Set, _) => place_type.clone(),
+            (_, Closed::Check(t)) => Some(t.clone()),
+            _ => None,
+        };
         // 지역 변수 한 단계 대입: 전용 명령
         if let (Place::Reg(obj), PathOp::Set, [key]) = (p, op, keys.as_slice()) {
             let key = match key {
@@ -1531,6 +2242,7 @@ impl Compiler {
                 }
             };
             let val = self.any(value);
+            self.check_type(val, want_type.as_ref(), &what, sp);
             let local = matches!(&value.kind, ExprKind::Ident(n) if matches!(self.resolve(n), Place::Reg(_)));
             self.emit(Op::SetIndex { obj, key, val, take: !local && want.is_none() }, sp);
             if let Some(dst) = want.filter(|d| *d != val) {
@@ -1548,6 +2260,19 @@ impl Compiler {
         }
         let val = base + depth as u16;
         self.expr(value, val, true);
+        self.check_type(val, want_type.as_ref(), &what, sp);
+        let mut op = op;
+        if let (PathOp::Update(arith), Closed::No) = (op, &update) {
+            // 결과를 봐야 맞는지 안다: 지금 값을 읽어 계산하고, 검사한 뒤 담는다
+            let r = self.alloc();
+            self.load_place(p, r, sp);
+            for i in 0..keys.len() {
+                self.emit(Op::Index { dst: r, obj: r, key: base + i as u16 }, sp);
+            }
+            self.emit(arith_op(arith, val, r, val), sp);
+            self.check_type(val, place_type.as_ref(), &what, sp);
+            op = PathOp::Set;
+        }
         self.emit(Op::SetPath { slot, base, depth, kind, op, want: want.is_some() }, sp);
         if let Some(dst) = want.filter(|d| *d != val) {
             self.emit(Op::Take { dst, src: val }, sp);
@@ -1558,25 +2283,32 @@ impl Compiler {
     // 함수
     // ============================================================
 
-    #[allow(clippy::too_many_arguments)]
-    fn function(
-        &mut self,
-        name: Option<String>,
-        params: &[String],
-        param_types: &[Option<TypeAnn>],
-        param_defaults: &[Option<Expr>],
-        ret_type: Option<TypeAnn>,
-        body: &Block,
-        dst: u16,
-        sp: Span,
-    ) {
-        let mut f = FnCtx::new(name, params.to_vec());
+    fn function(&mut self, func: &Function, dst: u16, sp: Span) {
+        let Function { name, params, param_types, param_defaults, ret_type, rest, doc, param_docs, body } = func;
+        let mut f = FnCtx::new(name.clone(), params.clone());
         f.min_arity = param_defaults.iter().take_while(|d| d.is_none()).count().min(params.len());
-        f.ret_type = ret_type;
+        f.rest = rest.is_some();
+        f.ret_type = ret_type.as_ref().map(|t| self.lower(t));
+        let mut types: Vec<Option<Type>> = Vec::with_capacity(params.len());
+        for t in param_types {
+            types.push(t.as_ref().map(|t| self.lower(t)));
+        }
+        let rest_type = rest.as_ref().and_then(|(_, t)| t.as_ref()).map(|t| self.lower(t));
+        f.info = FnInfo {
+            doc: doc.clone(),
+            params: (0..params.len())
+                .map(|i| ParamInfo {
+                    ty: types.get(i).cloned().flatten(),
+                    doc: param_docs.get(i).cloned().flatten(),
+                    default: param_defaults.get(i).and_then(|d| d.as_ref()).and_then(const_data),
+                })
+                .collect(),
+            ret: f.ret_type.clone(),
+        };
         let mut nodes = param_defaults.iter().flatten().map(Node::Expr).chain(body.stmts.iter().map(Node::Stmt));
         collect_captured(&mut nodes, &mut f.captured);
         self.fns.push(f);
-        self.alloc_n(params.len());
+        self.alloc_n(params.len() + rest.iter().count());
 
         // 매개변수마다: 빠진 인자는 기본값 계산 → 타입 검사 → 이름 선언
         for (i, p) in params.iter().enumerate() {
@@ -1586,10 +2318,22 @@ impl Compiler {
                 self.expr(d, r, true);
                 self.patch(j);
             }
-            self.check_type(r, param_types.get(i).copied().flatten(), Some(p), sp);
-            self.declare(p, r, sp);
+            let ty = types.get_mut(i).and_then(Option::take);
+            self.check_type(r, ty.as_ref(), p, sp);
+            self.declare_typed(p, r, ty, sp);
+        }
+        if let Some((name, _)) = rest {
+            let r = params.len() as u16;
+            self.check_type(r, rest_type.as_ref(), name, sp);
+            self.declare_typed(name, r, rest_type, sp);
         }
         self.stmts(&body.stmts);
+        // 끝까지 흘러나오면 nil을 돌려준다 — 반환 타입이 있으면 그것도 검사한다
+        if let Some(t) = self.cur().ret_type.clone().filter(|t| !t.matches(&VmValue::Nil)) {
+            let r = self.alloc();
+            self.emit(Op::LoadNil { dst: r }, sp);
+            self.check_type(r, Some(&t), RETURN_VALUE, sp);
+        }
         self.emit(Op::ReturnNil, body.span);
 
         let Some(f) = self.fns.pop() else { return };
@@ -1604,7 +2348,7 @@ impl Compiler {
             params: f.params,
             arity: f.arity,
             min_arity: f.min_arity,
-            rest: false,
+            rest: f.rest,
             file: self.file.clone(),
             src_dir: self.src_dir.clone(),
             code: f.code,
@@ -1613,6 +2357,7 @@ impl Compiler {
             consts: f.consts,
             methods: f.methods,
             types: f.types,
+            info: f.info,
             module: None,
             nregs: f.max.max(1),
             upvals: f.upvals,
@@ -1628,25 +2373,15 @@ impl Compiler {
         collect_captured(&mut prog.stmts.iter().map(Node::Stmt), &mut main.captured);
         self.fns.push(main);
 
-        for s in &prog.stmts {
-            walk(Node::Stmt(s), &mut |n| {
-                if let Node::Expr(Expr {
-                    kind: ExprKind::Assign { target, .. } | ExprKind::CompoundAssign { target, .. },
-                    ..
-                }) = n
-                {
-                    if let Some(root) = assign_root(target) {
-                        if !self.assigned.contains(root) {
-                            self.assigned.insert(root.to_string());
-                        }
-                    }
-                }
-                true
-            });
-        }
+        self.assigned = assigned_names(&prog.stmts);
+        self.declare_types(&prog.stmts);
+        // 이전 REPL 입력의 변수에서 오는 타입은 바로 채울 수 있다
+        let seeds: Vec<String> = self.globals.keys().cloned().collect();
         self.declare_globals(&prog.stmts);
+        self.bind_types(&seeds.iter().map(String::as_str).collect::<Vec<_>>());
 
         // 최상위 이름 있는 함수는 먼저 만든다: 선언보다 앞선 코드가 부를 수 있고, 서로를 부를 수 있다
+        // (타입 선언도 마찬가지)
         let hoisted: Vec<bool> = prog.stmts.iter().map(|s| self.hoistable(s, &prog.stmts)).collect();
         for (s, _) in prog.stmts.iter().zip(&hoisted).filter(|(_, h)| **h) {
             self.stmt(s);
@@ -1680,8 +2415,11 @@ impl Compiler {
     }
 
     fn hoistable(&self, s: &Stmt, all: &[Stmt]) -> bool {
+        if matches!(s.kind, StmtKind::TypeDecl { .. }) {
+            return true;
+        }
         let StmtKind::Let { name, value, .. } = &s.kind else { return false };
-        matches!(&value.kind, ExprKind::Function { name: Some(f), .. } if f == name)
+        matches!(&value.kind, ExprKind::Function(f) if f.name.as_ref() == Some(name))
             && !self.repl
             && !self.assigned.contains(name)
             && all.iter().map(|s| top_names(s).filter(|n| *n == name).count()).sum::<usize>() == 1
@@ -1692,6 +2430,18 @@ impl Compiler {
         let mut names: Vec<&str> = Vec::new();
         for s in stmts {
             collect_top_names(s, &mut names);
+        }
+        // 함수 본문은 선언보다 먼저 컴파일될 수 있다 — 변수의 타입을 미리 안다
+        let mut nodes: Vec<&Stmt> = stmts.iter().collect();
+        while let Some(s) = nodes.pop() {
+            match &s.kind {
+                StmtKind::Let { name, ty: Some(t), .. } => {
+                    let t = self.lower(t);
+                    self.global_types.insert(name.clone(), t);
+                }
+                StmtKind::Parallel(b) => nodes.extend(&b.stmts),
+                _ => {}
+            }
         }
         for name in names {
             if let Some(slot) = self.globals.get(name) {
@@ -1704,7 +2454,7 @@ impl Compiler {
             let slot = self.globals.len() as u32;
             self.globals.insert(name.to_string(), slot);
             self.global_vars.push(self.repl || self.assigned.contains(name));
-            if !self.repl && !self.cur().captured.contains(name) {
+            if !self.repl && !self.cur().captured.contains(name) && !self.types.contains_key(name) {
                 let reg = self.alloc();
                 self.main_regs.insert(name.to_string(), (reg, slot));
             }
@@ -1714,12 +2464,88 @@ impl Compiler {
 
 /// 문장이 선언하는 이름들.
 fn top_names(s: &Stmt) -> impl Iterator<Item = &str> {
-    let (one, many): (Option<&str>, &[String]) = match &s.kind {
-        StmtKind::Let { name, .. } => (Some(name), &[]),
-        StmtKind::LetUnpack { names, .. } => (None, names),
-        _ => (None, &[]),
+    let names: Vec<&String> = match &s.kind {
+        StmtKind::Let { name, .. } | StmtKind::TypeDecl { name, .. } => vec![name],
+        StmtKind::LetUnpack { names, rest, .. } => names.iter().chain(rest).collect(),
+        StmtKind::LetFields { fields, rest, .. } => fields.iter().map(|(_, n)| n).chain(rest).collect(),
+        _ => Vec::new(),
     };
-    one.into_iter().chain(many.iter().map(|s| s.as_str()))
+    names.into_iter().map(String::as_str)
+}
+
+/// 나열의 한 덩어리 (리스트 원소·호출 인자).
+enum Item {
+    Values { base: u16, n: u16 },
+    Spread { src: u16 },
+}
+
+/// `x?.f()`의 x를 담아 두는 변수 이름 (소스에서는 쓸 수 없는 이름)
+const HIDDEN: &str = "?";
+
+fn is_spread(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Spread(_))
+}
+
+fn has_spread(items: &[Expr]) -> bool {
+    items.iter().any(is_spread)
+}
+
+/// 타입 t인 값에서 keys를 따라간 자리의 타입 (모르면 None).
+fn type_at(t: &Type, keys: &[PathKey]) -> Option<Type> {
+    let mut t = t.clone();
+    for k in keys {
+        let next = match t.resolved()? {
+            Type::ListOf(e) => (**e).clone(),
+            Type::MapOf(_, v) => (**v).clone(),
+            Type::Record(r) => {
+                let name = match k {
+                    PathKey::Name(n) => *n,
+                    PathKey::Expr(Expr { kind: ExprKind::Str(s), .. }) => s,
+                    PathKey::Expr(_) => return None,
+                };
+                r.field(name)?.ty.clone()
+            }
+            _ => return None,
+        };
+        t = next;
+    }
+    Some(t)
+}
+
+fn arith_op(op: Arith, dst: u16, a: u16, b: u16) -> Op {
+    match op {
+        Arith::Add => Op::Add { dst, a, b },
+        Arith::Sub => Op::Sub { dst, a, b },
+        Arith::Mul => Op::Mul { dst, a, b },
+        Arith::Div => Op::Div { dst, a, b },
+        Arith::Mod => Op::Mod { dst, a, b },
+    }
+}
+
+/// 타입 t인 값 x에 대한 `x op e`가 다시 t인지.
+fn closed(t: &Type, op: Arith) -> Closed {
+    match (t, op) {
+        (Type::Prim(Prim::Any | Prim::Float), _) => Closed::Free,
+        (Type::Prim(Prim::List | Prim::Str | Prim::Bytes), Arith::Add) => Closed::Free,
+        // 오른쪽도 int면 결과도 int다. 나눗셈은 언제나 float
+        (Type::Prim(Prim::Int), Arith::Add | Arith::Sub | Arith::Mul | Arith::Mod) => Closed::Check(t.clone()),
+        (Type::ListOf(_), Arith::Add) => Closed::Check(t.clone()),
+        _ => Closed::No,
+    }
+}
+
+/// 대입 경로의 소스 모양 (메시지용).
+fn path_text(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Ident(n) => n.clone(),
+        ExprKind::Field { target, name } => format!("{}.{name}", path_text(target)),
+        ExprKind::Index { target, index } => match const_eval(index) {
+            Some(VmValue::Str(s)) => format!("{}[{:?}]", path_text(target), s.as_str()),
+            Some(v) => format!("{}[{v}]", path_text(target)),
+            None => format!("{}[…]", path_text(target)),
+        },
+        _ => "값".into(),
+    }
 }
 
 /// 최상위 선언 이름 (parallel 블록 안의 선언도 바깥에 보이므로 포함).
@@ -1736,7 +2562,7 @@ fn var_operand(p: Place) -> Option<(VarKind, u32)> {
         Place::Cell(r) => Some((VarKind::Cell, r as u32)),
         Place::Up(i) => Some((VarKind::Up, i as u32)),
         Place::Global(s) => Some((VarKind::Global, s)),
-        Place::Builtin(_) | Place::Unknown => None,
+        Place::Builtin(_) | Place::Type(_) | Place::Unknown => None,
     }
 }
 
@@ -1839,6 +2665,7 @@ fn const_data(e: &Expr) -> Option<VmValue> {
                 let k = match k {
                     MapKey::Int(n) => Key::Int(*n),
                     MapKey::Str(s) | MapKey::Ident(s) => Key::from(s.as_str()),
+                    MapKey::Computed(_) | MapKey::Spread => return None,
                 };
                 m.insert_key(k, const_data(v)?);
             }

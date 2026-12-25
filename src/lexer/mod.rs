@@ -68,13 +68,27 @@ pub struct Lexer {
     // → `(` 안에 있더라도 `{ }` 블록 안에서는 문장 줄바꿈이 살아 있다
     //   (예: 함수 인자로 넘기는 다중문 클로저).
     brackets: Vec<char>,
+    /// 줄 맨 앞에서 시작한 `//` 주석들 (이어진 줄은 한 덩어리)과 마지막 주석의 줄 번호
+    doc: Vec<String>,
+    doc_line: usize,
+    /// 마지막으로 낸 토큰의 줄 (그 줄의 뒤에 붙은 주석은 설명이 아니다)
+    token_line: usize,
 }
 
 impl Lexer {
     pub fn new(source: &str) -> Self {
         // UTF-8 BOM(U+FEFF)은 무시한다 — Windows 편집기/PowerShell 5.1이 파일 앞에 붙인다.
         let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
-        Self { source: source.chars().collect(), pos: 0, line: 1, col: 1, brackets: Vec::new() }
+        Self {
+            source: source.chars().collect(),
+            pos: 0,
+            line: 1,
+            col: 1,
+            brackets: Vec::new(),
+            doc: Vec::new(),
+            doc_line: 0,
+            token_line: 0,
+        }
     }
 
     /// 현재 위치에서 줄바꿈이 문장 종결자로 유효한가
@@ -158,7 +172,15 @@ impl Lexer {
             };
 
             match result {
-                Ok(tok) => {
+                Ok(mut tok) => {
+                    if !self.doc.is_empty() {
+                        if tok.span.line == self.doc_line + 1 {
+                            let doc = self.doc.join("\n");
+                            tok.doc = Some(doc.trim()).filter(|d| !d.is_empty()).map(Into::into);
+                        }
+                        self.doc.clear();
+                    }
+                    self.token_line = self.line;
                     // 괄호 스택 추적 ('(' '[' '{' 모두). 닫을 때 짝이 맞을 때만 pop.
                     match tok.kind {
                         TokenKind::LParen => self.brackets.push('('),
@@ -257,6 +279,9 @@ impl Lexer {
                 | TokenKind::RParen
                 | TokenKind::RBracket
                 | TokenKind::RBrace
+                // 타입 자리에서 줄 끝에 올 수 있는 것들 (`이름: str?`, `콜백: fn`)
+                | TokenKind::Question
+                | TokenKind::Fn
         )
     }
 
@@ -275,8 +300,18 @@ impl Lexer {
             }
             // `//` 주석: 줄 끝(\n)까지 건너뜀 (\n 자체는 소비하지 않음)
             if self.peek() == '/' && self.peek_next() == '/' {
+                let start = self.pos;
                 while !self.is_at_end() && self.peek() != '\n' {
                     self.advance();
+                }
+                if self.token_line != self.line {
+                    let text: String = self.source[start..self.pos].iter().collect();
+                    let text = text.trim_start_matches('/');
+                    if self.doc_line + 1 != self.line {
+                        self.doc.clear();
+                    }
+                    self.doc.push(text.strip_prefix(' ').unwrap_or(text).trim_end().to_string());
+                    self.doc_line = self.line;
                 }
                 continue;
             }
@@ -636,6 +671,9 @@ impl Lexer {
                 if self.peek() == '=' {
                     self.advance();
                     TokenKind::EqEq
+                } else if self.peek() == '>' {
+                    self.advance();
+                    TokenKind::FatArrow
                 } else {
                     TokenKind::Eq
                 }
@@ -671,7 +709,22 @@ impl Lexer {
             '[' => TokenKind::LBracket,
             ']' => TokenKind::RBracket,
             ',' => TokenKind::Comma,
+            '.' if self.peek() == '.' && self.peek_next() == '.' => {
+                self.advance();
+                self.advance();
+                TokenKind::Ellipsis
+            }
             '.' => TokenKind::Dot,
+            '?' if self.peek() == '.' => {
+                self.advance();
+                TokenKind::QDot
+            }
+            '?' if self.peek() == '?' => {
+                self.advance();
+                TokenKind::QQ
+            }
+            '?' => TokenKind::Question,
+            '|' if self.peek() != '|' => TokenKind::Pipe,
             ':' => TokenKind::Colon,
             _ => {
                 return Err(self.error(LexErrorKind::UnexpectedChar(ch), start.line, start.col));

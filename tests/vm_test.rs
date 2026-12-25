@@ -1125,7 +1125,7 @@ fn test_vm_missing_key_is_error_and_get_has_still_work() {
     let src = "let m = {\"a\": 1}\nprint(get(m, \"b\", 0))\nprint(has(m, \"b\"))\nprint(\"b\" in m)\ntry { print(m[\"b\"]) } catch e { print(e.message) }\ntry { print(m.b) } catch e { print(e.kind) }\nprint(m.a)";
     assert_eq!(
         run_vm(src),
-        vec!["0", "false", "false", "맵에 키 'b' 없음 (없을 수 있으면 get(m, k, 기본값) 또는 has(m, k))", "key", "1"]
+        vec!["0", "false", "false", "맵에 키 'b' 없음 (없을 수 있으면 m[k] ?? 기본값)", "key", "1"]
     );
 }
 

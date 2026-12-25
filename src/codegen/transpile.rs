@@ -14,7 +14,7 @@
 use std::collections::HashSet;
 use std::fmt::Write as FmtWrite;
 
-use crate::ast::{BinaryOp, Block, Expr, ExprKind, Program, Stmt, StmtKind, UnaryOp};
+use crate::ast::{BinaryOp, Block, Expr, ExprKind, Function, Program, Stmt, StmtKind, UnaryOp};
 use crate::lexer::token::Span;
 
 // ============================================================================
@@ -406,7 +406,7 @@ impl Transpiler {
     fn collect_fns(&mut self, stmts: &[Stmt]) {
         for stmt in stmts {
             if let StmtKind::Let { name, value, .. } = &stmt.kind {
-                if matches!(value.kind, ExprKind::Function { .. }) {
+                if matches!(value.kind, ExprKind::Function(_)) {
                     self.user_fns.insert(name.clone());
                 }
             }
@@ -420,8 +420,8 @@ impl Transpiler {
             .iter()
             .filter_map(|s| {
                 if let StmtKind::Let { name, value, .. } = &s.kind {
-                    if let ExprKind::Function { params, .. } = &value.kind {
-                        return Some((name.clone(), params.clone()));
+                    if let ExprKind::Function(f) = &value.kind {
+                        return Some((name.clone(), f.params.clone()));
                     }
                 }
                 None
@@ -445,7 +445,11 @@ impl Transpiler {
     fn emit_fn_defs(&mut self, stmts: &[Stmt]) {
         for stmt in stmts {
             if let StmtKind::Let { name, value, .. } = &stmt.kind {
-                if let ExprKind::Function { params, body, param_types, param_defaults, ret_type, .. } = &value.kind {
+                if let ExprKind::Function(f) = &value.kind {
+                    let Function { params, body, param_types, param_defaults, ret_type, rest, .. } = &**f;
+                    if rest.is_some() {
+                        self.err("AOT: 나머지 매개변수(...) 미지원", stmt.span);
+                    }
                     if param_defaults.iter().any(Option::is_some) {
                         self.err("AOT: 매개변수 기본값 미지원", stmt.span);
                     }
@@ -494,16 +498,18 @@ impl Transpiler {
             StmtKind::LetUnpack { .. } => {
                 self.err("AOT: 분해 선언(let [a, b] = ...) 미지원", sp);
             }
+            StmtKind::LetFields { .. } => self.err("AOT: 분해 선언(let {a, b} = ...) 미지원", sp),
+            StmtKind::TypeDecl { .. } => self.err("AOT: type 선언 미지원 (bang run 사용)", sp),
             StmtKind::Let { name, value, ty } => {
                 if ty.is_some() {
                     self.err("AOT: 타입 힌트 미지원 (VM은 런타임 검증 — 힌트를 지우거나 bang run 사용)", sp);
                 }
                 // 최상위 함수 정의는 이미 처리 → 건너뜀
-                if matches!(value.kind, ExprKind::Function { .. }) && self.scope_stack.len() == 1 {
+                if matches!(value.kind, ExprKind::Function(_)) && self.scope_stack.len() == 1 {
                     return;
                 }
                 // 내부 함수(중첩 fn)는 비지원
-                if matches!(value.kind, ExprKind::Function { .. }) {
+                if matches!(value.kind, ExprKind::Function(_)) {
                     self.err("내부 함수(클로저) AOT 미지원", sp);
                     return;
                 }
@@ -703,6 +709,10 @@ impl Transpiler {
                     BinaryOp::Ge => Self::at(sp, &lr, "BBOOL(bv_ge(_t0,_t1))"),
                     BinaryOp::And => format!("bv_and_v({l},{r})"),
                     BinaryOp::Or => format!("bv_or_v({l},{r})"),
+                    BinaryOp::Coalesce => {
+                        self.err("AOT: ?? 연산자 미지원", sp);
+                        "BNIL".into()
+                    }
                     BinaryOp::In | BinaryOp::NotIn => {
                         self.err("AOT: in / not in 연산자 미지원", sp);
                         "BNIL".into()
@@ -767,7 +777,19 @@ impl Transpiler {
                 }
             }
 
-            ExprKind::Function { .. } => {
+            ExprKind::OptField { .. } | ExprKind::OptIndex { .. } => {
+                self.err("AOT: ?. 접근 미지원", sp);
+                "BNIL".into()
+            }
+            ExprKind::Match { .. } => {
+                self.err("AOT: match 미지원 (if / else if 사용)", sp);
+                "BNIL".into()
+            }
+            ExprKind::Spread(_) | ExprKind::NamedArg { .. } => {
+                self.err("AOT: 펼치기(...)와 이름 있는 인자 미지원", sp);
+                "BNIL".into()
+            }
+            ExprKind::Function(_) => {
                 self.err("AOT: 익명 함수/클로저 미지원", sp);
                 "BNIL".into()
             }
@@ -890,7 +912,7 @@ impl Transpiler {
         for stmt in &prog.stmts {
             // 최상위 함수 let 바인딩은 이미 처리됐으므로 건너뜀
             if let StmtKind::Let { value, .. } = &stmt.kind {
-                if matches!(value.kind, ExprKind::Function { .. }) {
+                if matches!(value.kind, ExprKind::Function(_)) {
                     continue;
                 }
             }

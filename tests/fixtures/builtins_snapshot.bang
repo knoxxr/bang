@@ -65,3 +65,9 @@ print(format("{:>6.2f}|{:,}|{}", 3.14159, 1234567, [1]))
 print(path_basename("a/b.tar.gz"), path_ext("a/b.tar.gz"), path_dirname("x") == "")
 print(csv_parse("a,\"b,c\"\n1,2\n"), csv_stringify([["x", "y,z"], [1, nil]]))
 print(idiv(7, 2), idiv(-7, 2), idiv(7.5, 2), 7 / 2, 8 / 2)
+// 타입 (Phase 68)
+type Snap = {id: int, tag?: "a" | "b"}
+print(json_stringify(schema(Snap)), validate(Snap, {id: 1}))
+try { validate(Snap, {id: 1, tag: "c"}) } catch e { print(e.kind, e.message) }
+fn snap(x: int, y = 2) -> Snap { return {id: x} }
+print(json_stringify(fn_info(snap)))

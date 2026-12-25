@@ -29,6 +29,7 @@ mod regex;
 mod string;
 mod sys;
 mod time;
+mod types;
 
 /// 각 분야 파일이 공통으로 쓰는 이름들.
 pub use string::{apply_format, parse_format_spec, FormatSpec};
@@ -191,6 +192,9 @@ pub static BUILTINS: &[Builtin] = &[
     Builtin { name: "http_post", arity: None, func: net::b_http_post }, // 132
     Builtin { name: "http_request", arity: None, func: net::b_http_request }, // 133
     Builtin { name: "idiv", arity: Some(2), func: math::b_idiv }, // 134
+    Builtin { name: "schema", arity: Some(1), func: types::b_schema }, // 135
+    Builtin { name: "validate", arity: Some(2), func: types::b_validate }, // 136
+    Builtin { name: "fn_info", arity: Some(1), func: types::b_fn_info }, // 137
 ];
 
 /// 이름 → 번호.
