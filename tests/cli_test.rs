@@ -166,6 +166,16 @@ fn test_bang_test_runs_test_functions_isolated() {
     assert!(stdout.contains("2개 통과, 0개 실패"), "{stdout}");
     assert!(!stdout.contains("test_never") && !stdout.contains("test_ignored"), "{stdout}");
 
+    // 이름으로 골라 실행한다. 맞는 것이 없으면 실패다 (오타가 "모두 통과"로 보이지 않게)
+    let only = |word: &str| {
+        let out = Command::new(BANG).arg("test").arg(format!("--filter={word}")).arg(&dir).output().expect("실행 실패");
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let (code, stdout) = only("two");
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(!stdout.contains("test_one") && stdout.contains("1개 통과, 0개 실패, 1개 건너뜀"), "{stdout}");
+    assert_eq!(only("nothing").0, Some(1));
+
     // 실패하면 exit 1 + 실패 위치
     fs::write(dir.join("fail_test.bang"), "fn test_bad() {\n    assert_eq(1 + 1, 3)\n}\n").unwrap();
     let out = Command::new(BANG).arg("test").arg(&dir).output().expect("실행 실패");

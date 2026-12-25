@@ -32,6 +32,10 @@ const EMBEDDED: &[(&str, &str)] = &[
     ("std/tool", include_str!("std/tool.bang")),
 ];
 
+pub(crate) fn embedded_names() -> impl Iterator<Item = &'static str> {
+    EMBEDDED.iter().map(|(n, _)| *n)
+}
+
 fn embedded(name: &str) -> Option<&'static str> {
     EMBEDDED.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
 }
@@ -61,19 +65,7 @@ fn import_err(msg: String, span: Span) -> RuntimeError {
 
 impl Vm {
     pub(crate) fn import(&mut self, spec: &str, base: Option<&str>, span: Span) -> Result<VmValue, RuntimeError> {
-        let path = if embedded(spec).is_some() {
-            spec.to_string()
-        } else if spec.starts_with("std/") && !spec.ends_with(".bang") {
-            let names: Vec<&str> = EMBEDDED.iter().map(|(n, _)| *n).collect();
-            return Err(import_err(format!("표준 모듈이 없음: '{spec}' (가능: {})", names.join(", ")), span));
-        } else if let Some(p) = crate::bundle::active().and_then(|b| b.find(base.unwrap_or(""), spec)) {
-            p.to_string()
-        } else {
-            let found = resolve_module(spec, base).ok_or_else(|| {
-                import_err(format!("모듈을 찾을 수 없음: '{spec}' (bang_modules/ 또는 BANG_PATH 확인)"), span)
-            })?;
-            found.to_string_lossy().into_owned()
-        };
+        let path = locate(spec, base).map_err(|m| import_err(m, span))?;
         // 캐시 키: 정규화된 절대경로 (실패 시 해석된 경로)
         let real = if inside(&path) { None } else { std::fs::canonicalize(&path).ok() };
         let key = real.map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
@@ -142,6 +134,52 @@ impl Vm {
     }
 }
 
+/// import가 가리키는 파일의 경로 (표준 모듈이면 `std/이름`).
+fn locate(spec: &str, base: Option<&str>) -> Result<String, String> {
+    if embedded(spec).is_some() {
+        return Ok(spec.to_string());
+    }
+    if spec.starts_with("std/") && !spec.ends_with(".bang") {
+        let names: Vec<&str> = embedded_names().collect();
+        return Err(format!("표준 모듈이 없음: '{spec}' (가능: {})", names.join(", ")));
+    }
+    if let Some(p) = crate::bundle::active().and_then(|b| b.find(base.unwrap_or(""), spec)) {
+        return Ok(p.to_string());
+    }
+    let found = resolve_module(spec, base);
+    let missing = || match declared(spec, base) {
+        true => format!("모듈을 찾을 수 없음: '{spec}' — bang.toml에 적힌 의존성입니다. bang install로 받으세요"),
+        false => format!("모듈을 찾을 수 없음: '{spec}' (bang_modules/ 또는 BANG_PATH 확인)"),
+    };
+    found.map(|p| p.to_string_lossy().into_owned()).ok_or_else(missing)
+}
+
+/// 이 프로젝트의 bang.toml에 의존성으로 적혀 있는가.
+fn declared(name: &str, base: Option<&str>) -> bool {
+    let dir = std::path::absolute(base.filter(|b| !b.is_empty()).unwrap_or(".")).unwrap_or_default();
+    let manifest = dir.ancestors().find_map(|d| std::fs::read_to_string(d.join("bang.toml")).ok());
+    let deps = manifest.and_then(|m| crate::pkg::parse_manifest(&m).ok());
+    deps.is_some_and(|deps| deps.iter().any(|d| d.name == name))
+}
+
+/// 실행하지 않고 보기: 모듈의 정규화된 경로와 소스. open은 아직 저장하지 않은 파일들의 내용.
+pub(crate) fn find(
+    spec: &str,
+    base: Option<&str>,
+    open: &HashMap<PathBuf, String>,
+) -> Result<(String, String), String> {
+    let path = locate(spec, base)?;
+    if embedded(&path).is_some() {
+        return Ok((path.clone(), source_of(&path)));
+    }
+    let real = std::fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path));
+    let source = match open.get(&real) {
+        Some(s) => s.clone(),
+        None => std::fs::read_to_string(&real).map_err(|e| format!("모듈을 읽을 수 없음: '{spec}' ({e})"))?,
+    };
+    Ok((real.to_string_lossy().into_owned(), source))
+}
+
 /// import 모듈 해석. 바레 이름은 검색 경로에서 찾고, 경로/확장자가 있으면 직접 경로.
 pub(crate) fn resolve_module(spec: &str, base: Option<&str>) -> Option<PathBuf> {
     // 기준 디렉터리: import를 쓴 파일이 있는 곳. 없으면(REPL·표준 입력) 현재 디렉터리.
@@ -166,10 +204,10 @@ pub(crate) fn resolve_module(spec: &str, base: Option<&str>) -> Option<PathBuf> 
         }
     }
     if let Ok(bp) = std::env::var("BANG_PATH") {
-        for dir in bp.split(':').filter(|d| !d.is_empty()) {
-            candidates.push(PathBuf::from(format!("{dir}/{spec}.bang")));
-            candidates.push(PathBuf::from(format!("{dir}/{spec}/{spec}.bang")));
-            candidates.push(PathBuf::from(format!("{dir}/{spec}/main.bang")));
+        for dir in std::env::split_paths(&bp).filter(|d| !d.as_os_str().is_empty()) {
+            candidates.push(dir.join(format!("{spec}.bang")));
+            candidates.push(dir.join(format!("{spec}/{spec}.bang")));
+            candidates.push(dir.join(format!("{spec}/main.bang")));
         }
     }
     candidates.into_iter().find(|p| p.is_file())

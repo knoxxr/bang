@@ -100,7 +100,7 @@ pub(crate) fn b_base64_decode(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> R
 }
 
 /// URL에 그대로 쓸 수 있는 글자(RFC 3986 unreserved)만 남기고 %XX로 바꾼다.
-fn percent(s: &str, out: &mut String) {
+pub(crate) fn percent(s: &str, out: &mut String) {
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
             out.push(b as char);

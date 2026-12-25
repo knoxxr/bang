@@ -66,6 +66,7 @@ struct Params {
     types: Vec<Option<TypeExpr>>,
     defaults: Vec<Option<Expr>>,
     docs: Vec<Option<String>>,
+    spans: Vec<Span>,
     rest: Option<(String, Option<TypeExpr>)>,
 }
 
@@ -80,6 +81,7 @@ impl Params {
             rest: self.rest,
             doc,
             param_docs: self.docs,
+            param_spans: self.spans,
             body,
         }))
     }
@@ -105,13 +107,19 @@ impl Parser {
         self.depth = self.depth.saturating_sub(1);
     }
 
-    pub fn parse(mut self) -> Result<Program, Vec<ParseError>> {
-        let stmts = self.parse_program();
-        if self.errors.is_empty() {
-            Ok(Program { stmts })
+    pub fn parse(self) -> Result<Program, Vec<ParseError>> {
+        let (prog, errors) = self.parse_lossy();
+        if errors.is_empty() {
+            Ok(prog)
         } else {
-            Err(self.errors)
+            Err(errors)
         }
+    }
+
+    /// 틀린 문장만 빼고 읽은 AST와 오류들 — 고치는 중인 소스를 보는 편집기용 (Phase 74).
+    pub fn parse_lossy(mut self) -> (Program, Vec<ParseError>) {
+        let stmts = self.parse_program();
+        (Program { stmts }, self.errors)
     }
 
     // =========================================================================
@@ -675,6 +683,7 @@ impl Parser {
             let doc = self.doc();
             let name_span = self.peek_span();
             let is_rest = self.eat(&TokenKind::Ellipsis);
+            out.spans.push(self.peek_span());
             let name = self.expect_ident()?;
             let ty = if self.eat(&TokenKind::Colon) { Some(self.parse_type()?) } else { None };
             if is_rest {
@@ -906,8 +915,9 @@ impl Parser {
                     TokenKind::Dot => {
                         let span = lhs.span;
                         self.advance(); // .
+                        let at = self.peek_span();
                         let name = self.expect_name()?;
-                        lhs = Expr { kind: ExprKind::Field { target: Box::new(lhs), name }, span };
+                        lhs = Expr { kind: ExprKind::Field { target: Box::new(lhs), name, at }, span };
                         continue;
                     }
                     TokenKind::QDot => {
@@ -967,8 +977,9 @@ impl Parser {
             self.expect(&TokenKind::RBracket)?;
             return Some(Expr { kind: ExprKind::OptIndex { target, index }, span });
         }
+        let at = self.peek_span();
         let name = self.expect_name()?;
-        Some(Expr { kind: ExprKind::OptField { target, name }, span })
+        Some(Expr { kind: ExprKind::OptField { target, name, at }, span })
     }
 
     // 아래 보조 함수들은 parse_expr_bp(깊이 재귀)의 스택 프레임을 작게 유지하려고 분리한다.
@@ -1316,8 +1327,9 @@ impl Parser {
             self.expect(&TokenKind::RParen)?;
             p
         } else {
+            let spans = vec![self.peek_span()];
             let name = self.expect_ident()?;
-            Params { names: vec![name], types: vec![None], defaults: vec![None], docs: vec![None], rest: None }
+            Params { names: vec![name], types: vec![None], defaults: vec![None], docs: vec![None], spans, rest: None }
         };
         self.expect(&TokenKind::FatArrow)?;
         let body = if matches!(self.peek(), TokenKind::LBrace) && !self.at_map_literal() {

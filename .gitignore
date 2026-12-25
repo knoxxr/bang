@@ -1,3 +1,4 @@
 /target
 *.vsix
 eval/out/
+node_modules/

@@ -71,7 +71,7 @@ fn build_makes_a_standalone_program() {
     // 없는 파일을 이름으로 적으면 만들 때 알린다
     assert!(ok, "{err}");
     let (ok, _, err) = show(&d.bang("proj", &["build"]));
-    assert!(!ok && err.contains("main.bang: [6:7] 빌드 오류: asset()"), "{err}");
+    assert!(!ok && err.contains("main.bang:6:7: 빌드 오류: asset()"), "{err}");
     let src = d.read("proj/main.bang").replace("asset(\"none.txt\")", "asset(str(\"none.txt\"))");
     d.write("proj/main.bang", src);
     let (ok, out, err) = show(&d.bang("proj", &["build"]));
@@ -119,7 +119,7 @@ fn build_fixes_permissions_and_reports_problems() {
     d.write("bad.bang", "import(\"lib.bang\")\n");
     d.write("lib.bang", "let x: int = \"a\"\n");
     let (ok, _, err) = show(&d.bang("", &["build", "bad.bang"]));
-    assert!(!ok && err.contains("lib.bang: 타입 오류"), "{err}");
+    assert!(!ok && err.contains("lib.bang:1:1: 타입 오류"), "{err}");
     d.write("lib.bang", "import(\"none\")\n");
     let (ok, _, err) = show(&d.bang("", &["build", "bad.bang"]));
     assert!(!ok && err.contains("모듈을 찾을 수 없음: 'none'") && err.contains("lib.bang"), "{err}");
@@ -149,7 +149,7 @@ fn check_takes_folders() {
     d.write("a.bang", "print(1)\n");
     d.write("sub/b.bang", "print(x)\n");
     let (ok, out, err) = show(&d.bang("", &["check"]));
-    assert!(!ok && out.contains("2개 파일 검사, 1개에 오류") && err.contains("b.bang: [1:7]"), "{out}{err}");
+    assert!(!ok && out.contains("2개 파일 검사, 1개에 오류") && err.contains("b.bang:1:7: "), "{out}{err}");
     d.write("sub/b.bang", "print(2)\n");
     let (ok, out, _) = show(&d.bang("", &["check", "a.bang", "sub"]));
     assert!(ok && out == "2개 파일 검사, 문제 없음\n", "{out}");

@@ -32,6 +32,8 @@ pub enum Prim {
 }
 
 impl Prim {
+    pub const NAMES: [&'static str; 10] = ["int", "float", "bool", "str", "nil", "list", "map", "fn", "any", "bytes"];
+
     pub fn from_name(s: &str) -> Option<Prim> {
         Some(match s {
             "int" => Prim::Int,
@@ -468,6 +470,8 @@ pub struct Function {
     /// 바로 위 주석 — `fn_info`와 도구 스키마의 설명 (Phase 68)
     pub doc: Option<String>,
     pub param_docs: Vec<Option<String>>,
+    /// 매개변수 이름이 적힌 자리 (rest까지)
+    pub param_spans: Vec<Span>,
     pub body: Block,
 }
 
@@ -506,11 +510,14 @@ pub enum ExprKind {
     Field {
         target: Box<Expr>,
         name: String,
+        /// 이름이 적힌 자리 (식의 span은 대상의 시작이다)
+        at: Span,
     },
     /// `x?.이름` — x가 nil이거나 키가 없으면 nil (Phase 68)
     OptField {
         target: Box<Expr>,
         name: String,
+        at: Span,
     },
     /// `x?.[키]`
     OptIndex {
@@ -721,11 +728,11 @@ fn dump_expr(out: &mut String, expr: &Expr, depth: usize) {
             dump_expr(out, target, depth + 1);
             dump_expr(out, index, depth + 1);
         }
-        ExprKind::Field { target, name } => {
+        ExprKind::Field { target, name, .. } => {
             out.push_str(&format!("{pad}Field(.{name})\n"));
             dump_expr(out, target, depth + 1);
         }
-        ExprKind::OptField { target, name } => {
+        ExprKind::OptField { target, name, .. } => {
             out.push_str(&format!("{pad}OptField(?.{name})\n"));
             dump_expr(out, target, depth + 1);
         }

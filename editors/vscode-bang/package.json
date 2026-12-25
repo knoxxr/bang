@@ -1,11 +1,11 @@
 {
   "name": "bang-lang",
   "displayName": "Bang Language",
-  "description": "Syntax highlighting, snippets, and language support for the Bang programming language",
-  "version": "0.1.0",
+  "description": "Language server client, syntax highlighting, and snippets for the Bang programming language",
+  "version": "0.2.0",
   "publisher": "knoxxr",
   "engines": {
-    "vscode": "^1.75.0"
+    "vscode": "^1.82.0"
   },
   "categories": [
     "Programming Languages",
@@ -20,8 +20,13 @@
     "languages": [
       {
         "id": "bang",
-        "aliases": ["Bang", "bang"],
-        "extensions": [".bang"],
+        "aliases": [
+          "Bang",
+          "bang"
+        ],
+        "extensions": [
+          ".bang"
+        ],
         "configuration": "./language-configuration.json",
         "icon": {
           "light": "./icons/bang-light.svg",
@@ -49,8 +54,12 @@
         "icon": "$(play)"
       },
       {
-        "command": "bang.checkFile",
-        "title": "Bang: 오류 검사"
+        "command": "bang.testFile",
+        "title": "Bang: 테스트 실행"
+      },
+      {
+        "command": "bang.restartServer",
+        "title": "Bang: 언어 서버 다시 시작"
       }
     ],
     "menus": {
@@ -68,20 +77,21 @@
         "bang.executablePath": {
           "type": "string",
           "default": "bang",
-          "description": "bang 실행 파일 경로 (PATH에 없는 경우 절대경로 지정)"
-        },
-        "bang.runMode": {
-          "type": "string",
-          "default": "vm",
-          "enum": ["vm", "interp"],
-          "enumDescriptions": [
-            "바이트코드 VM (기본, 빠름)",
-            "트리워킹 인터프리터"
-          ],
-          "description": "실행 모드"
+          "description": "bang 실행 파일 경로 (PATH에 없으면 절대 경로로 지정)"
         }
+      }
+    },
+    "configurationDefaults": {
+      "[bang]": {
+        "editor.defaultFormatter": "knoxxr.bang-lang",
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true
       }
     }
   },
-  "main": "./extension.js"
+  "main": "./extension.js",
+  "activationEvents": [],
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
 }

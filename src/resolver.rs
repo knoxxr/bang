@@ -127,12 +127,63 @@ pub const PURE_BUILTINS: &[&str] = &[
 
 /// 받는 인자의 모양.
 #[derive(Debug, Clone)]
-struct Arity {
-    min: usize,
+pub(crate) struct Arity {
+    pub(crate) min: usize,
     /// None = 제한 없음 (`...나머지`)
-    max: Option<usize>,
+    pub(crate) max: Option<usize>,
     /// 매개변수 이름 (내장 함수는 None — 이름 있는 인자를 받지 않는다)
-    names: Option<Rc<[String]>>,
+    pub(crate) names: Option<Rc<[String]>>,
+}
+
+impl Arity {
+    /// 이 인자들로 부를 수 없으면 까닭과 자리.
+    pub(crate) fn problem(&self, who: &str, args: &[Expr], span: Span) -> Option<(String, Span)> {
+        if args.iter().any(|x| matches!(x.kind, ExprKind::Spread(_))) {
+            return None;
+        }
+        let named: Vec<(&str, Span)> = args
+            .iter()
+            .filter_map(|x| {
+                if let ExprKind::NamedArg { name, .. } = &x.kind {
+                    Some((name.as_str(), x.span))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !named.is_empty() {
+            let Some(params) = &self.names else {
+                let msg = format!("{who}(): 내장 함수는 이름 있는 인자를 받지 않습니다 — 순서대로 넘기세요");
+                return Some((msg, named[0].1));
+            };
+            let positional = args.len() - named.len();
+            for (i, (n, at)) in named.iter().enumerate() {
+                let msg = match params.iter().position(|p| p == n) {
+                    None => crate::types::no_param(who, n, params.iter().map(|p| &**p)),
+                    Some(p) if p < positional || named[..i].iter().any(|(m, _)| m == n) => {
+                        format!("{who}(): 매개변수 '{n}'에 값이 두 번 전달됨")
+                    }
+                    Some(_) => continue,
+                };
+                return Some((msg, *at));
+            }
+            let missing = params.iter().take(self.min).skip(positional).find(|p| !named.iter().any(|(n, _)| n == p));
+            if let Some(p) = missing {
+                let msg = format!("{who}(): 매개변수 '{p}'에 값이 전달되지 않음");
+                return Some((msg, span));
+            }
+        }
+        if args.len() < self.min || self.max.is_some_and(|m| args.len() > m) {
+            let need = match self.max {
+                Some(m) if m == self.min => format!("{m}개"),
+                Some(m) => format!("{}~{m}개", self.min),
+                None => format!("{}개 이상", self.min),
+            };
+            let msg = format!("인자 수 불일치: {who}()는 인자 {need}가 필요한데 {}개를 받음", args.len());
+            return Some((msg, span));
+        }
+        None
+    }
 }
 
 fn fn_arity(params: &[String], defaults: &[Option<Expr>], rest: Option<&str>) -> Arity {
@@ -707,7 +758,8 @@ impl Resolver {
             }
 
             ExprKind::Function(f) => {
-                let Function { name, params, param_types, param_defaults, ret_type, rest, body, .. } = &**f;
+                let Function { name, params, param_types, param_defaults, ret_type, rest, body, param_spans, .. } =
+                    &**f;
                 let arity = fn_arity(params, param_defaults, rest.as_ref().map(|r| &*r.0));
                 let rest_type = rest.iter().filter_map(|(_, t)| t.as_ref());
                 for t in param_types.iter().flatten().chain(rest_type).chain(ret_type) {
@@ -723,8 +775,8 @@ impl Resolver {
 
                 // 파라미터 등록 (Defined 상태)
                 // 이름 없는 함수의 매개변수는 부르는 쪽이 정한 것이라 쓰지 않아도 알리지 않는다 (`req => "안녕"`)
-                for param in params.iter().chain(rest.iter().map(|(n, _)| n)) {
-                    self.bind(param, body.span, name.is_none());
+                for (i, param) in params.iter().chain(rest.iter().map(|(n, _)| n)).enumerate() {
+                    self.bind(param, param_spans.get(i).copied().unwrap_or(body.span), name.is_none());
                 }
 
                 // 기본값 식: 매개변수가 보이는 함수 스코프에서 해석 (호출 시 평가)
@@ -780,51 +832,8 @@ impl Resolver {
 
     /// 받는 모양을 아는 함수에 넘긴 인자를 검사한다.
     fn check_args(&mut self, a: &Arity, callee: &Expr, args: &[Expr], span: Span) {
-        if args.iter().any(|x| matches!(x.kind, ExprKind::Spread(_))) {
-            return;
-        }
-        let who = if let ExprKind::Ident(n) = &callee.kind { n.as_str() } else { "함수" };
-        let named: Vec<(&str, Span)> = args
-            .iter()
-            .filter_map(|x| {
-                if let ExprKind::NamedArg { name, .. } = &x.kind {
-                    Some((name.as_str(), x.span))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if !named.is_empty() {
-            let Some(params) = &a.names else {
-                let msg = format!("{who}(): 내장 함수는 이름 있는 인자를 받지 않습니다 — 순서대로 넘기세요");
-                return self.errors.push(ResolveError::new(msg, named[0].1));
-            };
-            let positional = args.len() - named.len();
-            for (i, (n, at)) in named.iter().enumerate() {
-                let msg = match params.iter().position(|p| p == n) {
-                    None => crate::types::no_param(who, n, params.iter().map(|p| &**p)),
-                    Some(p) if p < positional || named[..i].iter().any(|(m, _)| m == n) => {
-                        format!("{who}(): 매개변수 '{n}'에 값이 두 번 전달됨")
-                    }
-                    Some(_) => continue,
-                };
-                return self.errors.push(ResolveError::new(msg, *at));
-            }
-            let missing = params.iter().take(a.min).skip(positional).find(|p| !named.iter().any(|(n, _)| n == p));
-            if let Some(p) = missing {
-                let msg = format!("{who}(): 매개변수 '{p}'에 값이 전달되지 않음");
-                return self.errors.push(ResolveError::new(msg, span));
-            }
-        }
-        if args.len() < a.min || a.max.is_some_and(|m| args.len() > m) {
-            let need = match a.max {
-                Some(m) if m == a.min => format!("{m}개"),
-                Some(m) => format!("{}~{m}개", a.min),
-                None => format!("{}개 이상", a.min),
-            };
-            let msg = format!("인자 수 불일치: 함수는 {need}를 필요로 하지만 {}개가 제공됨", args.len());
-            self.errors.push(ResolveError::new(msg, span));
-        }
+        let who = if let ExprKind::Ident(n) = &callee.kind { n.as_str() } else { "이름 없는 함수" };
+        self.errors.extend(a.problem(who, args, span).map(|(m, at)| ResolveError::new(m, at)));
     }
 
     /// 값을 새로 만들 뿐 인자를 바꾸지 않는 빌트인의 결과를 문장에서 버리면 경고 (Phase 47).

@@ -135,7 +135,7 @@
       "patterns": [
         {
           "comment": "fn name(params)",
-          "match": "\\b(fn)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\()",
+          "match": "\\b(fn)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)\\s*(?=\\()",
           "captures": {
             "1": { "name": "keyword.declaration.bang" },
             "2": { "name": "entity.name.function.bang" }
@@ -143,7 +143,7 @@
         },
         {
           "comment": "let name = fn(...)",
-          "match": "\\b(let)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\s*=\\s*(?=fn\\b)",
+          "match": "\\b(let)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)\\s*=\\s*(?=fn\\b)",
           "captures": {
             "1": { "name": "keyword.declaration.bang" },
             "2": { "name": "entity.name.function.bang" }
@@ -152,7 +152,7 @@
       ]
     },
     "function-call": {
-      "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\()",
+      "match": "\\b([\\p{L}_][\\p{L}\\p{N}_]*)\\s*(?=\\()",
       "captures": {
         "1": { "name": "entity.name.function.call.bang" }
       }
@@ -219,7 +219,7 @@
     },
     "identifier": {
       "name": "variable.other.bang",
-      "match": "\\b[a-zA-Z_][a-zA-Z0-9_]*\\b"
+      "match": "\\b[\\p{L}_][\\p{L}\\p{N}_]*\\b"
     }
   }
 }

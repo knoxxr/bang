@@ -1226,7 +1226,7 @@ impl Compiler {
                 self.release_result(target, obj, dst, sp);
             }
 
-            ExprKind::Field { target, name } => {
+            ExprKind::Field { target, name, .. } => {
                 let obj = self.any(target);
                 self.field(dst, obj, name, sp);
                 self.release_result(target, obj, dst, sp);
@@ -1267,7 +1267,7 @@ impl Compiler {
                 self.deliver(t, dst, sp);
             }
 
-            ExprKind::OptField { target, name } => {
+            ExprKind::OptField { target, name, .. } => {
                 let obj = self.any(target);
                 let key = self.alloc();
                 self.load_const(VmValue::str(name.as_str()), key, sp);
@@ -1334,7 +1334,7 @@ impl Compiler {
             let t = self.scratch(dst, fresh);
             // `m.k ?? d`, `m[k] ?? d`: 없는 키도 nil로 본다
             match &left.kind {
-                ExprKind::Field { target, name } => {
+                ExprKind::Field { target, name, .. } => {
                     let obj = self.any(target);
                     let key = self.alloc();
                     self.load_const(VmValue::str(name.as_str()), key, left.span);
@@ -1800,7 +1800,7 @@ impl Compiler {
         let base = self.alloc_n(3);
         let (list, named) = (base + 1, base + 2);
         match &callee.kind {
-            ExprKind::Field { target, name } => {
+            ExprKind::Field { target, name, .. } => {
                 self.expr(target, base, true);
                 let site = self.method_site(name, discard);
                 self.emit(Op::LoadMethod { base, site }, sp);
@@ -1846,14 +1846,14 @@ impl Compiler {
 
     fn call(&mut self, callee: &Expr, args: &[Expr], dst: u16, discard: bool, moved: Option<u16>, sp: Span) {
         // x?.f(args): x가 nil이면 인자를 계산하지 않고 nil
-        if let ExprKind::OptField { target, name } = &callee.kind {
+        if let ExprKind::OptField { target, name, at } = &callee.kind {
             let x = self.alloc();
             self.expr(target, x, true);
             let none = self.emit(Op::JumpNil { a: x, off: 0 }, sp);
             // 이미 계산한 대상을 이름 없는 지역 변수로 두고 평범한 메서드 호출로
             let hidden = Expr { kind: ExprKind::Ident(HIDDEN.into()), span: target.span };
             self.cur_mut().locals.push(Local { name: HIDDEN.into(), reg: x, cell: false, ty: None });
-            let field = ExprKind::Field { target: Box::new(hidden), name: name.clone() };
+            let field = ExprKind::Field { target: Box::new(hidden), name: name.clone(), at: *at };
             self.call(&Expr { kind: field, span: callee.span }, args, dst, discard, Some(x), sp);
             self.cur_mut().locals.pop();
             let end = self.emit(Op::Jump { off: 0 }, sp);
@@ -1866,7 +1866,7 @@ impl Compiler {
             return self.call_spread(callee, args, dst, discard, sp);
         }
         // x.f(args) — 맵의 키 f가 우선, 아니면 내장 함수 f(x, args)
-        if let ExprKind::Field { target, name } = &callee.kind {
+        if let ExprKind::Field { target, name, .. } = &callee.kind {
             if args.len() < u8::MAX as usize {
                 let base = self.alloc_n(args.len() + 1);
                 self.args(std::slice::from_ref(target), base, moved);
@@ -1967,6 +1967,7 @@ impl Compiler {
             param_types: vec![None; names.len()],
             param_defaults: vec![None; names.len()],
             param_docs: vec![None; names.len()],
+            param_spans: Vec::new(),
             params: names.clone(),
             ret_type: None,
             rest: None,
@@ -2284,7 +2285,7 @@ impl Compiler {
     // ============================================================
 
     fn function(&mut self, func: &Function, dst: u16, sp: Span) {
-        let Function { name, params, param_types, param_defaults, ret_type, rest, doc, param_docs, body } = func;
+        let Function { name, params, param_types, param_defaults, ret_type, rest, doc, param_docs, body, .. } = func;
         let mut f = FnCtx::new(name.clone(), params.clone());
         f.min_arity = param_defaults.iter().take_while(|d| d.is_none()).count().min(params.len());
         f.rest = rest.is_some();
@@ -2542,7 +2543,7 @@ fn closed(t: &Type, op: Arith) -> Closed {
 fn path_text(e: &Expr) -> String {
     match &e.kind {
         ExprKind::Ident(n) => n.clone(),
-        ExprKind::Field { target, name } => format!("{}.{name}", path_text(target)),
+        ExprKind::Field { target, name, .. } => format!("{}.{name}", path_text(target)),
         ExprKind::Index { target, index } => match const_eval(index) {
             Some(VmValue::Str(s)) => format!("{}[{:?}]", path_text(target), s.as_str()),
             Some(v) => format!("{}[{v}]", path_text(target)),
@@ -2579,7 +2580,7 @@ fn assign_path<'a>(e: &'a Expr, keys: &mut Vec<PathKey<'a>>) -> Option<&'a str> 
             keys.push(PathKey::Expr(index));
             Some(root)
         }
-        ExprKind::Field { target, name } => {
+        ExprKind::Field { target, name, .. } => {
             let root = assign_path(target, keys)?;
             keys.push(PathKey::Name(name));
             Some(root)
@@ -2594,7 +2595,7 @@ fn same_pure_path(a: &Expr, b: &Expr) -> bool {
         (ExprKind::Ident(x), ExprKind::Ident(y)) => x == y,
         (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
         (ExprKind::Str(x), ExprKind::Str(y)) => x == y,
-        (ExprKind::Field { target: a, name: x }, ExprKind::Field { target: b, name: y }) => {
+        (ExprKind::Field { target: a, name: x, .. }, ExprKind::Field { target: b, name: y, .. }) => {
             x == y && same_pure_path(a, b)
         }
         (ExprKind::Index { target: a, index: i }, ExprKind::Index { target: b, index: j }) => {
@@ -2720,7 +2721,7 @@ pub fn compile_repl(prog: &Program, seed_globals: &HashMap<String, u16>) -> Resu
 }
 
 /// 파일 경로의 디렉터리 ("main.bang" → "", "lib/a.bang" → "lib").
-fn dir_of(path: &str) -> String {
+pub(crate) fn dir_of(path: &str) -> String {
     std::path::Path::new(path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 

@@ -1,28 +1,24 @@
 {
-  "Function Declaration": {
+  "Function": {
     "prefix": "fn",
     "body": [
-      "fn ${1:name}(${2:params}) {",
+      "// ${1:하는 일}",
+      "fn ${2:name}(${3:param}: ${4:str}) -> ${5:str} {",
       "\t${0}",
       "}"
     ],
-    "description": "함수 선언"
+    "description": "설명과 타입이 있는 함수 (도구·명령으로도 쓸 수 있다)"
   },
-  "Anonymous Function": {
-    "prefix": "anon",
+  "Record type": {
+    "prefix": "type",
     "body": [
-      "fn(${1:params}) {",
-      "\t${0}",
+      "type ${1:Name} = {",
+      "\t${2:field}: ${3:str},${0}",
       "}"
     ],
-    "description": "익명 함수(람다)"
+    "description": "레코드 타입 선언"
   },
-  "Let Binding": {
-    "prefix": "let",
-    "body": "let ${1:name} = ${0}",
-    "description": "변수 선언"
-  },
-  "If Statement": {
+  "If": {
     "prefix": "if",
     "body": [
       "if ${1:condition} {",
@@ -31,7 +27,7 @@
     ],
     "description": "if 문"
   },
-  "If-Else Statement": {
+  "If-else": {
     "prefix": "ife",
     "body": [
       "if ${1:condition} {",
@@ -42,16 +38,17 @@
     ],
     "description": "if-else 문"
   },
-  "While Loop": {
-    "prefix": "while",
+  "Match": {
+    "prefix": "match",
     "body": [
-      "while ${1:condition} {",
-      "\t${0}",
+      "match ${1:value} {",
+      "\t${2:pattern} => ${3:result}",
+      "\t_ => ${0}",
       "}"
     ],
-    "description": "while 반복문"
+    "description": "값의 모양으로 가르기"
   },
-  "For-In Loop": {
+  "For": {
     "prefix": "for",
     "body": [
       "for ${1:item} in ${2:list} {",
@@ -60,122 +57,93 @@
     ],
     "description": "for-in 반복문"
   },
-  "Counted Loop": {
+  "Counted loop": {
     "prefix": "fori",
     "body": [
-      "let ${1:i} = 0",
-      "while ${1:i} < ${2:n} {",
+      "for ${1:i} in range(${2:n}) {",
       "\t${0}",
-      "\t${1:i} = ${1:i} + 1",
       "}"
     ],
-    "description": "인덱스 카운터 반복문"
+    "description": "번호로 세는 반복문"
   },
-  "Return": {
-    "prefix": "ret",
-    "body": "return ${0}",
-    "description": "return 문"
+  "While": {
+    "prefix": "while",
+    "body": [
+      "while ${1:condition} {",
+      "\t${0}",
+      "}"
+    ],
+    "description": "while 반복문"
   },
-  "Print": {
-    "prefix": "pr",
-    "body": "print(${0})",
-    "description": "print 호출"
-  },
-  "Print String Format": {
-    "prefix": "prf",
-    "body": "print(\"${1:label}: \" + str(${0}))",
-    "description": "레이블 + 값 출력"
+  "Try": {
+    "prefix": "try",
+    "body": [
+      "try {",
+      "\t${1}",
+      "} catch ${2:e} {",
+      "\t${0:print_err(e.message)}",
+      "}"
+    ],
+    "description": "에러 처리"
   },
   "Spawn": {
     "prefix": "spawn",
-    "body": "let ${1:future} = spawn ${0}",
-    "description": "spawn 비동기 작업"
+    "body": [
+      "let ${1:task} = spawn ${0:work()}"
+    ],
+    "description": "작업을 동시에 시작"
   },
-  "Parallel Block": {
+  "Parallel map": {
+    "prefix": "pmap",
+    "body": [
+      "let ${1:results} = parallel_map(${2:items}, ${3:x} => ${0})"
+    ],
+    "description": "원소마다 동시에"
+  },
+  "Parallel block": {
     "prefix": "parallel",
     "body": [
       "parallel {",
       "\t${0}",
       "}"
     ],
-    "description": "parallel 블록"
+    "description": "안에서 시작한 작업을 모두 기다리는 블록"
   },
-  "Channel Pattern": {
-    "prefix": "chan",
+  "Test": {
+    "prefix": "test",
     "body": [
-      "let ${1:ch} = channel()",
-      "spawn ${2:producer}(${1:ch})",
-      "",
-      "fn ${2:producer}(${1:ch}) {",
-      "\tsend(${1:ch}, ${3:value})",
-      "\tclose(${1:ch})",
-      "}",
-      "",
-      "let ${4:v} = recv(${1:ch})",
-      "${0}"
-    ],
-    "description": "채널 생산자/소비자 패턴"
-  },
-  "Make Adder (Closure)": {
-    "prefix": "adder",
-    "body": [
-      "fn make_${1:adder}(${2:x}) {",
-      "\treturn fn(${3:y}) {",
-      "\t\treturn ${2:x} + ${3:y}",
-      "\t}",
-      "}",
-      "",
-      "let ${4:add} = make_${1:adder}(${0})"
-    ],
-    "description": "클로저 팩토리 패턴"
-  },
-  "Make Counter (Closure)": {
-    "prefix": "counter",
-    "body": [
-      "fn make_counter() {",
-      "\tlet count = 0",
-      "\treturn fn() {",
-      "\t\tcount = count + 1",
-      "\t\treturn count",
-      "\t}",
-      "}",
-      "",
-      "let ${1:c} = make_counter()"
-    ],
-    "description": "클로저 카운터 패턴"
-  },
-  "List Comprehension (manual)": {
-    "prefix": "listmap",
-    "body": [
-      "let ${1:result} = []",
-      "for ${2:item} in ${3:list} {",
-      "\t${1:result} = ${1:result} + [${0}]",
+      "fn test_${1:name}() {",
+      "\tassert_eq(${2:actual}, ${0:expected})",
       "}"
     ],
-    "description": "리스트 변환 (for-in 누적)"
+    "description": "bang test가 찾는 테스트 함수"
   },
-  "Map Literal": {
-    "prefix": "map",
+  "Command line tool": {
+    "prefix": "cli",
     "body": [
-      "let ${1:m} = {",
-      "\t\"${2:key}\": ${3:value}${0}",
-      "}"
+      "let cli = import(\"std/cli\")",
+      "",
+      "// ${1:하는 일}",
+      "fn main(${2:name}: str) {",
+      "\t${0}",
+      "}",
+      "",
+      "cli.run(main)"
     ],
-    "description": "맵 리터럴"
+    "description": "함수를 명령줄 도구로 (std/cli)"
   },
-  "Assert": {
-    "prefix": "assert",
-    "body": "assert(${0})",
-    "description": "단언(assert) 호출"
-  },
-  "Fibonacci (recursive)": {
-    "prefix": "fib",
+  "Web service": {
+    "prefix": "web",
     "body": [
-      "fn fib(n) {",
-      "\tif n <= 1 { return n }",
-      "\treturn fib(n - 1) + fib(n - 2)",
-      "}"
+      "let http = import(\"std/http\")",
+      "",
+      "let app = http.router({",
+      "\t\"GET /\": _req => \"${1:안녕하세요}\",",
+      "\t\"GET /items/{id}\": req => http.json({id: req.params.id}),${0}",
+      "})",
+      "",
+      "http_serve(\"127.0.0.1:${2:8080}\", http.logged(app))"
     ],
-    "description": "재귀 피보나치 함수"
+    "description": "웹 서비스 (std/http)"
   }
 }

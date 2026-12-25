@@ -84,6 +84,10 @@ src/
   codegen/      [실험적] AOT C 트랜스파일러(transpile) — 정수·문자열·함수 부분집합, 미지원은 에러
   types         런타임 타입 (Phase 68): 표기 → Type, 값 검사·설명(경로)·JSON Schema. 오타 제안(nearest)도 여기
   typeck        정적 타입 검사 (Phase 25, Phase 68에서 다시 씀). bang check 통합, 확실한 잘못만 보고
+                import한 모듈(실행하지 않고 읽는다 — Modules)과 내장 함수까지. index()는 이름이 쓰인 곳(언어 서버용)
+  check         소스 하나를 읽고 해석하고 검사하는 한 흐름 (Phase 74, src/check.rs) — bang check·test·build·lsp가 함께 쓴다
+  docs          문서 보기 (Phase 74, src/docs.rs) — bang doc. 내장 함수 선언(stdlib/builtins.bang)을 읽는 곳
+  lsp           언어 서버 (Phase 74, src/lsp.rs) — bang lsp. 표준 출력은 프로토콜 전용이다
   regex/        자체 정규식 엔진 (Phase 70에서 다시 씀) — parse.rs(패턴 → 프로그램) + mod.rs(방문 표시 백트래킹 / Pike VM, 언제나 선형)
   digest        해시(md5·sha1·sha256·sha512)·HMAC·OS 난수 (Phase 70, src/digest.rs)
   glob          파일 찾기 패턴 (Phase 70, src/glob.rs) — 디렉터리를 열 때마다 권한 검사
@@ -122,7 +126,10 @@ wiki/           GitHub Wiki 사용자 매뉴얼 원본(한국어 16페이지). �
      기존 행의 순서·이름은 절대 바꾸지 않는다. 인자 수는 넓힐 수만 있다(선택 인자 추가 — 쓰던 호출이 그대로 된다).
   3. tests/builtin_table_test.rs GOLDEN 끝에 같은 행 추가 (기존 행 수정 = 계약 위반).
   4. 결정적 동작이면 tests/fixtures/builtins_snapshot.bang에 호출 추가 + .expected 갱신.
-  5. 문서: SPEC 해당 장, llms.txt(개수 포함), README 표, TUTORIAL(필요 시),
+  5. src/stdlib/builtins.bang의 분야 절에 선언 추가 — 시그니처·설명·예제(`식  // → 출력`). bang doc, 편집기, bang check의
+     내장 함수 검사가 이것을 읽는다. tests/builtin_docs_test.rs가 인자 수·예제 출력·"거절한 호출은 정말 에러"를 확인한다.
+     실행 중 검사보다 엄격하게 적지 말 것(거짓 양성이 된다).
+  6. 문서: SPEC 해당 장, llms.txt(개수 포함), README 표, TUTORIAL(필요 시),
      editors/vscode-bang 문법 빌트인 목록·README 개수, CLAUDE.md 체크리스트.
 빌트인 명명 규칙
   - 분야 접두사: tcp_* (소켓), regex_*, json_*, proc_* (프로세스), env_* (환경),
@@ -908,3 +915,15 @@ Value는 Clone + Send를 만족해야 한다(스레드 이동 가능). 데이터
              bang check가 폴더·여러 파일을 받음. bang new가 테스트 파일도 만듦.
              회귀: tests/deploy_test.rs +7(로컬 git 저장소), bundle·pkg 단위. macOS 서명·Windows 교차 빌드는 확인하지 못함.
              문서: SPEC 16.1·25장 신설, 위키 도구·모듈과 패키지.
+✅ Phase 74 — 도구: 모듈을 넘는 검사·문서 보기·언어 서버 — v0.59.0  [동작 바뀜]
+             bang check가 import한 모듈(없는 모듈·이름·타입, 인자의 수·이름·타입)과 내장 함수(인자·옵션·결과의 필드)를 실행 없이 본다.
+               내장 함수 선언은 src/stdlib/builtins.bang 하나 — 문서·편집기·검사가 같은 것을 읽고, 테스트가 실제 동작과 맞는지 확인한다.
+               콜백의 매개변수는 리스트 원소의 타입을 안다. 확실하지 않으면 보고하지 않는다(예제·문서 코드 블록 전체에서 거짓 양성 없음).
+             bang doc(내장 함수·표준 모듈·내 모듈·llms), bang lsp(진단·완성·설명·이동·이름 바꾸기·포맷), bang test --filter=글.
+             VS Code 확장 0.2.0: 언어 서버 연결(vscode-languageclient), 없어진 인터프리터 설정 제거, 스니펫을 지금 문법으로.
+             표준 모듈의 내부 이름은 `_`로 시작하게 바꿨다(문서와 완성에 나오지 않음).
+             (동작 변경) range()에 float을 주면 argument 에러(이전: 소수점 아래를 조용히 버림). 타입 오류도 [줄:열]로 시작한다.
+             (고친 결함) BANG_PATH를 Windows에서도 바르게 나눔. 안 쓴 매개변수 경고가 매개변수를 가리킴.
+             확인: 언어 서버는 프로토콜 테스트(tests/lsp_test.rs)와 깨진 소스 무작위 호출(4만 문서, 내부 오류 없음, 최대 6ms),
+               vscode-jsonrpc 클라이언트로 붙여 봄. 실제 VS Code 화면에서는 시험하지 못했다.
+             회귀: tests/check_test.rs·doc_test.rs·builtin_docs_test.rs·lsp_test.rs. 문서: SPEC 9.3·13.3·13.4.

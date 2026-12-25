@@ -87,7 +87,7 @@ fn cookie(name: str, value: str, max_age: int? = nil, path: str = "/", http_only
 
 // ── 라우터 ──
 
-fn parse_route(key: str, handler) {
+fn _parse_route(key: str, handler) {
     let m = regex_groups(key, "^(?:([A-Z]+|\\*) )?(/.*)$")
     if m == nil {
         throw {kind: "argument", message: f"라우트는 \"GET /경로\" 꼴이어야 함: '{key}'"}
@@ -117,7 +117,7 @@ fn parse_route(key: str, handler) {
 }
 
 // 맞으면 {이름: 값} 맵, 아니면 nil
-fn match_route(route: map, parts: list) {
+fn _match_route(route: map, parts: list) {
     let segs = route.segments
     let open = len(segs) > 0 and has(segs[-1], "rest")
     if (not open and len(segs) != len(parts)) or len(parts) < len(segs) { return nil }
@@ -147,7 +147,7 @@ fn router(routes: map) {
         if type(handler) != "Function" {
             throw {kind: "argument", message: f"'{key}'의 처리기는 함수여야 함, {type(handler)} 발견"}
         }
-        table += [parse_route(key, handler)]
+        table += [_parse_route(key, handler)]
     }
     table = table.sort_by(r => r.rank)
     return fn(req) {
@@ -159,7 +159,7 @@ fn router(routes: map) {
         }
         let allowed = []
         for r in table {
-            let params = match_route(r, parts)
+            let params = _match_route(r, parts)
             if params == nil { continue }
             if r.method != req.method and r.method != "*" and not (r.method == "GET" and req.method == "HEAD") {
                 allowed += [r.method]
@@ -195,7 +195,7 @@ fn prefix(path: str, routes: map) {
 }
 
 // {이름...}으로 받은 경로. 폴더 밖이나 숨은 파일을 가리키면 404.
-fn safe_path(req: map) {
+fn _safe_path(req: map) {
     let rel = ""
     for v in values(req.params) { rel = v }
     for p in split(rel, "/") {
@@ -209,7 +209,7 @@ fn safe_path(req: map) {
 // 디렉터리의 파일을 보내는 처리기. 경로는 {이름...}으로 받은 것을 쓴다.
 fn files(root: str, index: str = "index.html") {
     return fn(req) {
-        let path = path_join(root, safe_path(req))
+        let path = path_join(root, _safe_path(req))
         let info = file_info(path)
         if info != nil and info.type == "dir" {
             path = path_join(path, index)
@@ -220,7 +220,7 @@ fn files(root: str, index: str = "index.html") {
     }
 }
 
-let MEDIA_TYPES = {
+let _MEDIA_TYPES = {
     html: "text/html; charset=utf-8", css: "text/css; charset=utf-8", js: "text/javascript; charset=utf-8",
     mjs: "text/javascript; charset=utf-8", json: "application/json", txt: "text/plain; charset=utf-8",
     md: "text/markdown; charset=utf-8", xml: "application/xml", svg: "image/svg+xml", png: "image/png",
@@ -232,13 +232,13 @@ let MEDIA_TYPES = {
 // "GET /static/{path...}": http.assets(name => asset("public/" + name))
 fn assets(load: fn, index: str = "index.html") {
     return fn(req) {
-        let rel = safe_path(req)
+        let rel = _safe_path(req)
         if rel == "" or ends_with(rel, "/") { rel += index }
         let data = nil
         try { data = load(rel) } catch _e { throw error(404, "없는 파일") }
         let tag = "\"" + bytes_to_hex(hash("sha256", data))[:32] + "\""
         if get(req.headers, "if-none-match") == tag { return {status: 304, headers: {ETag: tag}} }
-        let kind = get(MEDIA_TYPES, lower(path_ext(rel)), "application/octet-stream")
+        let kind = get(_MEDIA_TYPES, lower(path_ext(rel)), "application/octet-stream")
         return {headers: {"Content-Type": kind, ETag: tag}, body: data}
     }
 }

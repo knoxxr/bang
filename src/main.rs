@@ -1,11 +1,12 @@
 // Bang 프로그래밍 언어 — CLI 진입점
 
 use bang::ast::dump_program;
+use bang::check::{has_error, Source};
 use bang::compiler::compile;
 use bang::diagnostics::{self, Diagnostic, Severity};
 use bang::lexer::token::Span;
 use bang::lexer::Lexer;
-use bang::parser::Parser;
+use bang::typeck::Modules;
 use std::env;
 use std::fs;
 use std::io;
@@ -42,6 +43,14 @@ fn real_main() {
 
     match args[1].as_str() {
         "run" => cmd_run(&args[2..]),
+        "doc" => match bang::docs::command(&args[2..]) {
+            Ok(text) => bang::vm::Output::Stdout.write_line(text.trim_end().to_string()).unwrap_or_default(),
+            Err(e) => {
+                eprintln!("오류: {e}");
+                process::exit(1);
+            }
+        },
+        "lsp" => process::exit(bang::lsp::serve()),
         "check" => cmd_check(&args[2..]),
         "build" => cmd_build(&args[2..]),
         "compile" => cmd_compile(&args[2..]),
@@ -92,9 +101,11 @@ fn print_usage() {
     eprintln!("  check   [--json] <파일>  오류 검사 (실행 없음, --json: 진단을 JSON Lines로)");
     eprintln!("  build [권한·한도] [-o 출력] [--include 경로] [파일]  bang 없이 도는 단독 실행 파일 만들기");
     eprintln!("  parse   <파일>   AST 출력");
+    eprintln!("  doc [이름 | 모듈 [이름]]  문서 보기: bang doc split, bang doc std/http, bang doc lib/util.bang");
+    eprintln!("  lsp              편집기용 언어 서버 (stdio)");
     eprintln!("  tokenize <파일>  토큰화 출력 (디버그)");
     eprintln!("  repl             대화형 셸(REPL) 시작");
-    eprintln!("  test [권한·한도] [경로...]  테스트 실행: *_test.bang / test_*.bang 파일의 test_* 함수");
+    eprintln!("  test [권한·한도] [--filter=글] [경로...]  테스트 실행: *_test.bang / test_*.bang 파일의 test_* 함수");
     eprintln!("  fmt [--check] [경로...]  들여쓰기 정규화 (--check: 바뀔 파일만 보고, exit 1)");
     eprintln!("  mcp [권한·한도] [--http <주소>] <파일>  파일의 함수를 AI 도구로 내놓는 MCP 서버 (기본: stdio)");
     eprintln!("  new <디렉토리>   새 프로젝트 스캐폴딩 (main.bang + bang.toml)");
@@ -137,52 +148,34 @@ fn read_source(path: &str) -> String {
     })
 }
 
-/// 소스를 AST로. 문제가 있으면 알리고 None.
-fn parse_source(source: &str) -> Option<bang::ast::Program> {
-    let tokens = match Lexer::new(source).tokenize() {
-        Ok(t) => t,
-        Err(errors) => {
-            for e in &errors {
-                let span = Span::new(e.line, e.col);
-                emit(&diag(Severity::Error, "lex", e.message(), e.to_string(), span, source), source);
-            }
-            return None;
-        }
-    };
-    let parsed = Parser::new(tokens).parse();
-    parsed.map_err(|errors| emit_all(&errors, "parse", source, |e| (&e.message, e.to_string(), e.span))).ok()
+fn source_named<'a>(text: &'a str, file: &'a Option<String>) -> Source<'a> {
+    Source { text, file: file.as_deref() }
 }
 
-fn emit_all<E>(errors: &[E], stage: &'static str, source: &str, of: impl Fn(&E) -> (&String, String, Span)) {
-    for e in errors {
-        let (message, display, span) = of(e);
-        emit(&diag(Severity::Error, stage, message.clone(), display, span, source), source);
+fn emit_all(found: &[Diagnostic], source: &str) {
+    found.iter().for_each(|d| emit(d, source));
+}
+
+/// 진단을 알리고, 오류가 있으면 끝낸다.
+fn emit_or_exit(found: &[Diagnostic], source: &str) {
+    emit_all(found, source);
+    if has_error(found) {
+        process::exit(1);
     }
 }
 
 fn lex_and_parse(source: &str) -> bang::ast::Program {
-    parse_source(source).unwrap_or_else(|| process::exit(1))
+    source_named(source, &diag_file()).parse().unwrap_or_else(|found| {
+        emit_all(&found, source);
+        process::exit(1);
+    })
 }
 
 /// 실행하지 않고 찾을 수 있는 잘못을 모두 알린다. 잘못이 없으면 AST와 컴파일 결과.
-fn check_source(source: &str) -> Option<(bang::ast::Program, bang::compiler::CompileOutput)> {
-    let prog = parse_source(source)?;
-    if !resolve_source(&prog, source) {
-        return None;
-    }
-    // 정적 타입 검사 (gradual): 확실한 타입 충돌만 보고
-    let types = bang::typeck::check(&prog);
-    emit_all(&types, "type", source, |e| (&e.message, format!("타입 오류: {}", e.message), e.span));
-    if !types.is_empty() {
-        return None;
-    }
-    match compile(&prog) {
-        Ok(out) => Some((prog, out)),
-        Err(errors) => {
-            emit_all(&errors, "compile", source, |e| (&e.message, e.to_string(), e.span));
-            None
-        }
-    }
+fn check_source(source: &str, modules: &Modules) -> Option<(bang::ast::Program, bang::compiler::CompileOutput)> {
+    let (found, ok) = source_named(source, &diag_file()).check(modules);
+    emit_all(&found, source);
+    ok
 }
 
 // ============================================================================
@@ -226,7 +219,10 @@ fn emit(d: &Diagnostic, source: &str) {
                 }
             }
             if let (true, Some(f)) = (SHOW_FILE.load(std::sync::atomic::Ordering::Relaxed), &d.file) {
-                d.display = format!("{f}: {}", d.display);
+                // 파일:줄:열 — 터미널과 편집기가 눌러서 열 수 있는 모양
+                let (l, c) = (d.span.line, d.span.col);
+                let text = d.display.strip_prefix(&format!("[{l}:{c}] ")).unwrap_or(&d.display);
+                d.display = if l == 0 { format!("{f}: {text}") } else { format!("{f}:{l}:{c}: {text}") };
             }
             eprintln!("{}", d.human(source))
         }
@@ -350,20 +346,8 @@ fn cmd_mcp(args: &[String]) {
     run_vm_program(&lex_and_parse(&driver), &driver, "-");
 }
 
-/// 이름·인자 수 검사. 경고와 오류를 알리고, 오류가 없으면 true.
-fn resolve_source(prog: &bang::ast::Program, source: &str) -> bool {
-    let resolved = bang::resolver::resolve(prog);
-    for w in &resolved.warnings {
-        emit(&diag(Severity::Warning, "resolve", w.message.clone(), w.to_string(), w.span, source), source);
-    }
-    emit_all(&resolved.errors, "resolve", source, |e| (&e.message, e.to_string(), e.span));
-    resolved.errors.is_empty()
-}
-
 fn resolve_or_exit(prog: &bang::ast::Program, source: &str) {
-    if !resolve_source(prog, source) {
-        process::exit(1);
-    }
+    emit_or_exit(&source_named(source, &diag_file()).resolve(prog), source);
 }
 
 /// 권한(--sandbox, --allow-*)과 한도(--max-*) 플래그면 반영하고 true. 잘못된 값이면 끝낸다.
@@ -420,10 +404,11 @@ fn cmd_check(args: &[String]) {
     let files: Vec<String> =
         if many { collect_bang_files(&paths, false).iter().map(|p| p.display().to_string()).collect() } else { paths };
     let mut bad = 0;
+    let modules = Modules::default();
     for path in &files {
         set_diag(if json { 2 } else { 0 }, path);
         SHOW_FILE.store(many && !json, std::sync::atomic::Ordering::Relaxed);
-        match check_source(&read_source(path)) {
+        match check_source(&read_source(path), &modules) {
             Some((_, out)) if !json && !many => {
                 println!("OK: {path}");
                 println!("  전역 바인딩: {}개  최상위 명령: {}개", out.global_count, out.main_fn.code.len());
@@ -485,9 +470,10 @@ fn cmd_build(args: &[String]) {
         p.strip_prefix(&here).unwrap_or(p).display().to_string()
     };
     SHOW_FILE.store(true, std::sync::atomic::Ordering::Relaxed);
+    let modules = Modules::default();
     let mut load = |file: &std::path::Path, source: &str| {
         set_diag(0, &shown(file));
-        check_source(source).map(|(prog, _)| prog)
+        check_source(source, &modules).map(|(prog, _)| prog)
     };
     let main = std::path::Path::new(&path);
     let note = |severity, n: &bang::bundle::Note| {
@@ -782,43 +768,11 @@ fn test_greet() {\n    assert_eq(app.greet(\"bang\"), \"안녕, bang!\")\n}\n";
 // bang test / bang fmt (Phase 49)
 // ============================================================================
 
-/// 경로 목록 → .bang 파일 목록 (디렉터리는 재귀, bang_modules/.git/target 제외, 정렬).
-/// `only_tests`면 디렉터리 안에서는 *_test.bang / test_*.bang만 고른다 (직접 준 파일은 그대로).
 fn collect_bang_files(paths: &[String], only_tests: bool) -> Vec<std::path::PathBuf> {
-    fn is_test_file(p: &std::path::Path) -> bool {
-        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        name.ends_with("_test.bang") || (name.starts_with("test_") && name.ends_with(".bang"))
-    }
-    fn walk(dir: &std::path::Path, only_tests: bool, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if p.is_dir() {
-                if !matches!(name, "bang_modules" | ".git" | "target" | "node_modules") {
-                    walk(&p, only_tests, out);
-                }
-            } else if name.ends_with(".bang") && (!only_tests || is_test_file(&p)) {
-                out.push(p);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    let roots: Vec<String> = if paths.is_empty() { vec![".".to_string()] } else { paths.to_vec() };
-    for r in &roots {
-        let p = std::path::Path::new(r);
-        if p.is_dir() {
-            walk(p, only_tests, &mut out);
-        } else if p.is_file() {
-            out.push(p.to_path_buf());
-        } else {
-            eprintln!("오류: '{r}' 파일 또는 디렉터리가 없습니다");
-            process::exit(1);
-        }
-    }
-    out.sort();
-    out.dedup();
-    out
+    bang::check::bang_files(paths, only_tests).unwrap_or_else(|e| {
+        eprintln!("오류: {e}");
+        process::exit(1);
+    })
 }
 
 /// bang test [경로...] — 테스트 파일의 최상위를 실행한 뒤 이름이 test_로 시작하는 최상위 함수를
@@ -829,8 +783,14 @@ fn cmd_test(args: &[String]) {
     let mut sandboxed = false;
     let mut limits = bang::limits::Limits::default();
     let mut paths: Vec<String> = Vec::new();
+    let mut only: Option<&str> = None;
     for a in args {
-        if !guard_flag(a, &mut perms, &mut sandboxed, &mut limits) {
+        if let Some(word) = a.strip_prefix("--filter=") {
+            only = Some(word);
+        } else if a.starts_with("--filter") {
+            eprintln!("오류: --filter=글 — 이름에 이 글이 들어 있는 테스트만 실행합니다");
+            process::exit(1);
+        } else if !guard_flag(a, &mut perms, &mut sandboxed, &mut limits) {
             paths.push(a.clone());
         }
     }
@@ -845,40 +805,30 @@ fn cmd_test(args: &[String]) {
     }
     let _root = bang::task::enter(bang::limits::install(limits));
     let started = std::time::Instant::now();
-    let (mut passed, mut failed, mut broken_files) = (0usize, 0usize, 0usize);
+    let (mut passed, mut failed, mut broken_files, mut skipped) = (0usize, 0usize, 0usize, 0usize);
     for file in &files {
         let path = file.display().to_string();
         println!("{path}");
         let source = read_source(&path);
         // 파일 단위 실패(파스·리졸브·컴파일·최상위 실행 에러)는 그 파일의 테스트를 건너뛴다
-        let tokens = match Lexer::new(&source).tokenize() {
-            Ok(t) => t,
-            Err(errs) => {
-                for e in errs {
-                    println!("  오류  {e}");
-                }
-                broken_files += 1;
-                continue;
+        let src = Source { text: &source, file: Some(&path) };
+        let read = src.parse().and_then(|prog| {
+            let found = src.resolve(&prog);
+            if has_error(&found) {
+                return Err(found);
             }
-        };
-        let prog = match Parser::new(tokens).parse() {
+            Ok(prog)
+        });
+        let prog = match read {
             Ok(p) => p,
-            Err(errs) => {
-                for e in errs {
-                    println!("  오류  {e}");
+            Err(found) => {
+                for d in found.iter().filter(|d| d.severity == Severity::Error) {
+                    println!("  오류  {}", d.display);
                 }
                 broken_files += 1;
                 continue;
             }
         };
-        let resolved = bang::resolver::resolve(&prog);
-        if !resolved.errors.is_empty() {
-            for e in &resolved.errors {
-                println!("  오류  {e}");
-            }
-            broken_files += 1;
-            continue;
-        }
         let out = match bang::compiler::compile_main(&prog, &path) {
             Ok(o) => o,
             Err(errs) => {
@@ -903,6 +853,10 @@ fn cmd_test(args: &[String]) {
             println!("  (test_로 시작하는 함수 없음)");
         }
         for (name, slot) in tests {
+            if only.is_some_and(|w| !name.contains(w)) {
+                skipped += 1;
+                continue;
+            }
             match vm.run_global_fn_isolated(slot as usize) {
                 None => continue, // 함수가 아닌 test_ 이름
                 Some(Ok(_)) => {
@@ -926,7 +880,12 @@ fn cmd_test(args: &[String]) {
     }
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     let file_note = if broken_files > 0 { format!(", 파일 오류 {broken_files}개") } else { String::new() };
-    println!("\n결과: {passed}개 통과, {failed}개 실패{file_note} ({}개 파일, {ms:.0}ms)", files.len());
+    let skip_note = if skipped > 0 { format!(", {skipped}개 건너뜀") } else { String::new() };
+    println!("\n결과: {passed}개 통과, {failed}개 실패{skip_note}{file_note} ({}개 파일, {ms:.0}ms)", files.len());
+    if only.is_some() && passed + failed == 0 {
+        eprintln!("--filter에 맞는 테스트가 없습니다");
+        process::exit(1);
+    }
     if failed > 0 || broken_files > 0 {
         process::exit(1);
     }

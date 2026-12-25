@@ -22,7 +22,7 @@ let API_VERSION = "2026-10-21"
 // ── 연결 ──
 
 // 권한 모드에서 읽을 수 없는 환경 변수는 없는 것으로 본다.
-fn setting(name) {
+fn _setting(name) {
     try {
         let v = env_get(name)
         return if v == "" { nil } else { v }
@@ -31,10 +31,10 @@ fn setting(name) {
     }
 }
 
-fn request_headers(api_key, betas: list, extra: map) {
+fn _request_headers(api_key, betas: list, extra: map) {
     let h = {"anthropic-version": API_VERSION}
-    let key = api_key ?? setting("ANTHROPIC_API_KEY")
-    let token = setting("ANTHROPIC_AUTH_TOKEN")
+    let key = api_key ?? _setting("ANTHROPIC_API_KEY")
+    let token = _setting("ANTHROPIC_AUTH_TOKEN")
     if key != nil {
         h["x-api-key"] = key
     } else if token != nil {
@@ -51,7 +51,7 @@ fn request_headers(api_key, betas: list, extra: map) {
     return {...h, ...extra}
 }
 
-fn api_error(status, body, request_id) {
+fn _api_error(status, body, request_id) {
     let type_ = nil
     let message = nil
     let code = nil
@@ -69,7 +69,7 @@ fn api_error(status, body, request_id) {
 }
 
 // 다시 보내면 나을 수 있는 에러인가
-fn temporary(e, headers) {
+fn _temporary(e, headers) {
     if get(e, "code") == "enforced_spend_limit_reached" { return false }
     let hint = get(headers, "x-should-retry")
     if hint != nil { return hint == "true" }
@@ -80,7 +80,7 @@ fn temporary(e, headers) {
 // ── 스트림을 메시지로 ──
 
 // SSE 이벤트를 모아 메시지 하나로 만든다. feed(줄)에 넣고 result()로 꺼낸다.
-fn assembler(on_text) {
+fn _assembler(on_text) {
     let msg = nil
     let json = ""        // 도구 입력은 JSON 조각으로 온다
     let broken = {}      // 읽을 수 없는 입력: 도구 호출 id → 받은 글
@@ -127,7 +127,7 @@ fn assembler(on_text) {
                     msg.usage = {...(get(msg, "usage") ?? {}), ...(get(ev, "usage") ?? {})}
                 }
                 "message_stop" => { finished = true }
-                "error" => { throw api_error(nil, ev, nil) }
+                "error" => { throw _api_error(nil, ev, nil) }
                 _ => {}
             }
         },
@@ -149,12 +149,12 @@ fn send(
     timeout_ms: int = 120000, // 이만큼 아무것도 오지 않으면 끊긴 것으로 본다
     retries: int = 2,
 ) {
-    let base = base_url ?? setting("ANTHROPIC_BASE_URL") ?? "https://api.anthropic.com"
+    let base = base_url ?? _setting("ANTHROPIC_BASE_URL") ?? "https://api.anthropic.com"
     let url = regex_replace(base, "/+$", "") + "/v1/messages"
-    let head = request_headers(api_key, betas, headers)
+    let head = _request_headers(api_key, betas, headers)
     let pause = 500
     for i in range(retries + 1) {
-        let parser = assembler(on_text)
+        let parser = _assembler(on_text)
         let failure = nil
         let again = false
         let wait_ms = pause + random_int(0, pause)
@@ -166,15 +166,15 @@ fn send(
                 failure = {kind: "io", message: "답을 다 받기 전에 연결이 끝남"}
                 again = true
             } else {
-                failure = api_error(r.status, r.body, get(r.headers, "request-id"))
-                again = temporary(failure, r.headers)
+                failure = _api_error(r.status, r.body, get(r.headers, "request-id"))
+                again = _temporary(failure, r.headers)
                 let after = get(r.headers, "retry-after") ?? ""
                 if regex_match(after, "^\\d{1,3}$") { wait_ms = int(after) * 1000 }
             }
         } catch e {
             failure = e
             let kind = if kind_of(e) == "Map" { get(e, "kind") } else { nil }
-            again = kind in ["io", "timeout"] or (kind == "api" and temporary(e, {}))
+            again = kind in ["io", "timeout"] or (kind == "api" and _temporary(e, {}))
         }
         if not again or i == retries or parser.shown() { throw failure }
         sleep(wait_ms)
@@ -185,25 +185,25 @@ fn send(
 // ── 타입에 맞는 답 ──
 
 // 타입의 스키마를 구조화 출력이 받는 모양으로 바꾼다.
-fn output_schema(s: map) {
+fn _output_schema(s: map) {
     if has(s, "$ref") or has(s, "$defs") {
         throw {kind: "argument", message: "자기 자신을 품은 타입은 구조화 출력으로 받을 수 없음"}
     }
     let out = s
     if has(s, "properties") {
-        for k, v in s.properties { out.properties[k] = output_schema(v) }
+        for k, v in s.properties { out.properties[k] = _output_schema(v) }
         out.additionalProperties = false
     } else if get(s, "type") == "object" {
         throw {kind: "argument", message: "map은 구조화 출력으로 받을 수 없음 — 필드를 적은 타입이나 list[{key: str, value: T}]를 쓰세요"}
     }
-    if has(s, "items") { out["items"] = output_schema(s["items"]) }
-    if has(s, "anyOf") { out["anyOf"] = s["anyOf"].map(output_schema) }
+    if has(s, "items") { out["items"] = _output_schema(s["items"]) }
+    if has(s, "anyOf") { out["anyOf"] = s["anyOf"].map(_output_schema) }
     return out
 }
 
 // 맨 위가 객체가 아닌 타입(리스트·리터럴 등)은 {value: ...}로 감싸서 주고받는다.
-fn output_format(output) {
-    let s = output_schema(schema(output))
+fn _output_format(output) {
+    let s = _output_schema(schema(output))
     let wrapped = not has(s, "properties")
     if wrapped {
         s = {type: "object", properties: {value: s}, required: ["value"], additionalProperties: false}
@@ -211,7 +211,7 @@ fn output_format(output) {
     return {format: {type: "json_schema", schema: s}, wrapped: wrapped}
 }
 
-fn read_output(output, wrapped: bool, msg: map) {
+fn _read_output(output, wrapped: bool, msg: map) {
     let texts = msg.content.filter(b => b.type == "text")
     if len(texts) == 0 { throw {kind: "value", message: "답에 글이 없음"} }
     let v = json_parse(texts[-1].text)
@@ -220,7 +220,7 @@ fn read_output(output, wrapped: bool, msg: map) {
 
 // ── 도구 ──
 
-fn tool_block(t: map, eager: bool) {
+fn _tool_block(t: map, eager: bool) {
     let out = {name: t.name, input_schema: t.schema}
     // 긴 입력(파일 내용 등)을 다 만들 때까지 기다리지 않고 받는다. 검사는 도구를 부를 때 한다.
     if eager { out.eager_input_streaming = true }
@@ -228,12 +228,12 @@ fn tool_block(t: map, eager: bool) {
     return out
 }
 
-fn content_block(part) {
+fn _content_block(part) {
     if kind_of(part) == "Str" { return {type: "text", text: part} }
     return {type: "image", source: {type: "base64", media_type: part.media_type, data: part.data}}
 }
 
-fn tool_result(call: map, tools: map, approve, broken: map) {
+fn _tool_result(call: map, tools: map, approve, broken: map) {
     let out = {type: "tool_result", tool_use_id: call.id}
     let r = if has(broken, call.id) {
         {ok: false, error: json_stringify({INVALID_JSON: broken[call.id]})}
@@ -247,11 +247,11 @@ fn tool_result(call: map, tools: map, approve, broken: map) {
     if not r.ok { return {...out, is_error: true, content: r.error} }
     let parts = tool.parts(r.value)
     if len(parts) == 1 and kind_of(parts[0]) == "Str" { return {...out, content: parts[0]} }
-    return {...out, content: parts.map(content_block)}
+    return {...out, content: parts.map(_content_block)}
 }
 
 // 거절된 모델이 쓰다 만 생각·도구 호출은 빼고 기록한다 (fallback 블록 앞쪽). 나머지는 받은 그대로 되돌려 보낸다.
-fn history(content: list) {
+fn _history(content: list) {
     let last = -1
     for i, b in enumerate(content) { if b.type == "fallback" { last = i } }
     if last < 0 { return content }
@@ -264,7 +264,7 @@ fn history(content: list) {
     return out
 }
 
-fn add_usage(total: map, one: map) {
+fn _add_usage(total: map, one: map) {
     for k, v in one {
         if kind_of(v) == "Int" { total[k] = get(total, k, 0) + v }
     }
@@ -274,7 +274,7 @@ fn add_usage(total: map, one: map) {
 // ── 묻기 ──
 
 // 모델이 거절하면 같은 요청 안에서 다른 모델이 이어받게 한다. 이 기능을 받는 모델에만 켠다.
-fn takes_fallbacks(model: str) { return regex_match(model, "^claude-(fable-5|mythos-5|opus-5|sonnet-5-)") }
+fn _takes_fallbacks(model: str) { return regex_match(model, "^claude-(fable-5|mythos-5|opus-5|sonnet-5-)") }
 
 // 대화(messages)를 이어서 답을 받는다. 모델이 도구를 부르면 실행해서 돌려주기를 되풀이한다.
 // 돌려주는 값: {text, value, messages, usage, stop_reason, model} — value는 output 타입으로 검사한 값,
@@ -307,15 +307,15 @@ fn run(
 
     let req = {model: model, max_tokens: max_tokens}
     if system != nil { req.system = system }
-    let direct = (base_url ?? setting("ANTHROPIC_BASE_URL")) == nil    // 중간 게이트웨이는 새 항목을 거절할 수 있다
-    if len(tools) > 0 { req.tools = own.map(t => tool_block(t, direct)) + server_tools }
+    let direct = (base_url ?? _setting("ANTHROPIC_BASE_URL")) == nil    // 중간 게이트웨이는 새 항목을 거절할 수 있다
+    if len(tools) > 0 { req.tools = own.map(t => _tool_block(t, direct)) + server_tools }
     let config = {}
     let level = effort ?? (if model == MODEL { "medium" } else { nil })
     if level != nil { config.effort = level }
-    let format = if output == nil { nil } else { output_format(output) }
+    let format = if output == nil { nil } else { _output_format(output) }
     if format != nil { config.format = format.format }
     if len(config) > 0 { req.output_config = config }
-    if takes_fallbacks(model) and not has(body, "fallbacks") {
+    if _takes_fallbacks(model) and not has(body, "fallbacks") {
         req.fallbacks = "default"
         betas = push(betas, "server-side-fallback-2026-07-01")
     }
@@ -328,16 +328,16 @@ fn run(
     for _turn in range(max_turns) {
         let msg = send({...req, messages: messages}, on_text = on_text, api_key = api_key, base_url = base_url,
             betas = betas, headers = headers, timeout_ms = timeout_ms, retries = retries)
-        usage = add_usage(usage, get(msg, "usage") ?? {})
+        usage = _add_usage(usage, get(msg, "usage") ?? {})
         let box = get(msg, "container")
         if box != nil and not has(body, "container") { req.container = box.id }
-        let content = history(msg.content)
+        let content = _history(msg.content)
         let text = join(content.filter(b => b.type == "text").map(b => b.text), "")
         let answer = {role: "assistant", content: content}
         match msg.stop_reason {
             "tool_use" => {
                 let calls = content.filter(b => b.type == "tool_use")
-                let each = call => tool_result(call, by_name, approve, msg.broken_inputs)
+                let each = call => _tool_result(call, by_name, approve, msg.broken_inputs)
                 let results = if parallel_tools { parallel_map(calls, each) } else { calls.map(each) }
                 messages += [answer, {role: "user", content: results}]
             }
@@ -364,7 +364,7 @@ fn run(
             _ => {
                 return {
                     text: text,
-                    value: if format == nil { nil } else { read_output(output, format.wrapped, msg) },
+                    value: if format == nil { nil } else { _read_output(output, format.wrapped, msg) },
                     messages: push(messages, answer), usage: usage, stop_reason: msg.stop_reason, model: msg.model
                 }
             }
@@ -374,7 +374,7 @@ fn run(
 }
 
 // 질문은 글이거나, 글과 file(...)을 섞은 리스트
-fn question(prompt) {
+fn _question(prompt) {
     let blocks = if kind_of(prompt) == "Str" { prompt } else {
         prompt.map(p => if kind_of(p) == "Str" { {type: "text", text: p} } else { p })
     }
@@ -383,7 +383,7 @@ fn question(prompt) {
 
 // 한 번 묻고 답을 받는다: 글(str), 또는 output을 주면 그 타입의 값. 옵션은 run의 이름 있는 인자와 같다.
 fn ask(prompt: str | list, options: map = {}) {
-    let r = run([question(prompt)], ...options)
+    let r = run([_question(prompt)], ...options)
     return if get(options, "output") == nil { r.text } else { r.value }
 }
 
@@ -394,9 +394,9 @@ fn chat(options: map = {}) {
     return {
         ask: fn(prompt: str | list, more: map = {}) {
             let opts = {cache: true, ...options, ...more}
-            let r = run(push(messages, question(prompt)), ...opts)
+            let r = run(push(messages, _question(prompt)), ...opts)
             messages = r.messages
-            usage = add_usage(usage, r.usage)
+            usage = _add_usage(usage, r.usage)
             return if get(opts, "output") == nil { r.text } else { r.value }
         },
         messages: () => messages,

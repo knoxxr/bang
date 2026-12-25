@@ -127,6 +127,10 @@ pub struct Mismatch {
 }
 
 impl Type {
+    pub fn is_nil(&self) -> bool {
+        matches!(self.resolved(), Some(Type::Prim(Prim::Nil) | Type::Lit(Literal::Nil)))
+    }
+
     pub fn is_any(&self) -> bool {
         matches!(self, Type::Prim(Prim::Any))
     }

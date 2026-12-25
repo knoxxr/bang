@@ -1,0 +1,734 @@
+// 내장 함수의 시그니처와 설명.
+//
+// 이 파일은 실행되지 않는다 — bang doc, 편집기의 설명·자동 완성, bang check가 읽는다. 구현은 Rust에 있다(mod.rs).
+// 기본값이 nil인 매개변수는 생략할 수 있다. 내장 함수는 이름 있는 인자를 받지 않는다.
+// 예제의 `// → `는 print했을 때의 출력이고, tests/builtin_docs_test.rs가 실행해서 확인한다.
+
+// ── 기본 ──
+
+// 값들을 빈칸으로 이어 한 줄로 출력한다. 아직 끝나지 않은 작업의 값은 기다린다.
+//   print("합:", 1 + 2)
+fn print(...values) {}
+
+// 값을 print가 보여 주는 글로 바꾼다.
+//   str(3.0)  // → 3.0
+fn str(value) -> str {}
+
+// 정수로 바꾼다. 실수는 소수점 아래를 버리고, 글은 정수로 읽을 수 있어야 한다(아니면 value 에러).
+//   int(" 42 ")  // → 42
+//   int("ff", 16)  // → 255
+//   int(-3.7)  // → -3
+fn int(value: int | float | bool | str, base: int = nil) -> int {}
+
+// 실수로 바꾼다.
+//   float("2.5")  // → 2.5
+fn float(value: int | float | str) -> float {}
+
+// 참거짓으로 바꾼다. false·nil·0·""·[]·{}가 거짓이고 나머지는 참이다.
+//   bool([])  // → false
+fn bool(value) -> bool {}
+
+// 길이 — 글은 글자 수, 리스트는 원소 수, 맵은 키 수, bytes는 바이트 수.
+//   len("한글")  // → 2
+fn len(value: str | list | map | bytes) -> int {}
+
+// 값의 타입 이름.
+//   type([1])  // → List
+fn type(value) -> str {}
+
+// 조건이 거짓이면 assertion 에러를 던진다.
+//   assert(1 < 2, "순서가 이상함")
+fn assert(condition, message = nil) {}
+
+// 두 값이 같지 않으면 둘을 보여 주는 assertion 에러를 던진다. bang test에서 쓴다.
+//   assert_eq([1, 2] + [3], [1, 2, 3])
+fn assert_eq(actual, expected) {}
+
+// 프로그램을 끝낸다. 코드를 생략하면 0(성공).
+fn exit(code: int = nil) {}
+
+// 표준 입력에서 한 줄을 읽는다(줄바꿈은 뺀다). 입력이 끝났으면 nil.
+fn input(prompt = nil) -> str? {}
+
+// print와 같지만 표준 에러로 쓴다.
+fn print_err(...values) {}
+
+// 명령줄 인자: [스크립트, 인자...]. 옵션을 해석하려면 std/cli가 편하다.
+fn args() -> list[str] {}
+
+// 정수 리스트. 끝은 들어가지 않는다. for 문에서는 리스트를 만들지 않고 센다.
+//   range(3)  // → [0, 1, 2]
+//   range(1, 4)  // → [1, 2, 3]
+//   range(10, 0, -4)  // → [10, 6, 2]
+fn range(start: int, end: int = nil, step: int = nil) -> list[int] {}
+
+// ── 타입과 함수 ──
+
+// 선언한 타입의 JSON Schema.
+//   type Point = {x: int}
+//   schema(Point)
+fn schema(type) -> map {}
+
+// 값이 타입에 맞으면 그대로 돌려주고, 아니면 어디가 왜 틀렸는지 담은 type 에러를 던진다. 밖에서 온 데이터에 쓴다.
+//   type Point = {x: int}
+//   validate(Point, json_parse("{\"x\": 1}"))
+fn validate(type, value) {}
+
+// 함수의 이름·설명·매개변수 스키마. 함수 위의 주석이 설명이 된다.
+fn fn_info(function: fn) -> {name: str?, doc: str?, params: map, rest: str?, returns: any} {}
+
+// 이 파일이 직접 실행된 프로그램이면 true, import된 모듈이면 false.
+fn is_main() -> bool {}
+
+// 함수를 부르는 동안 print한 것을 화면 대신 모은다.
+//   capture(() => print("안녕")).output == "안녕\n"  // → true
+fn capture(function: fn) -> {value: any, output: str} {}
+
+// 프로그램에 딸린 파일을 읽는다. 경로는 이 함수를 부른 .bang 파일 기준이고, bang build가 실행 파일에 넣는다.
+fn asset(path: str) -> bytes {}
+
+// 모듈의 최상위 이름들을 맵으로 가져온다. "std/http" 같은 표준 모듈, 이 파일 기준의 경로, bang_modules의 패키지 이름.
+//   import("std/log")
+fn import(spec: str) -> map {}
+
+// ── 리스트 ──
+
+// 끝에 값을 더한 새 리스트. 원래 리스트는 그대로이므로 결과를 받아야 한다: xs = push(xs, v)
+//   [1, 2].push(3)  // → [1, 2, 3]
+fn push(items: list, value) -> list {}
+
+// 마지막 원소(비어 있으면 nil). 리스트는 줄어들지 않는다 — 떼어 낸 리스트는 xs[:-1].
+//   pop([1, 2, 3])  // → 3
+fn pop(items: list) {}
+
+// 정렬한 새 리스트. 숫자끼리 또는 글끼리.
+//   sort([3, 1, 2])  // → [1, 2, 3]
+fn sort(items: list) -> list {}
+
+// 함수가 돌려준 값으로 정렬한 새 리스트. 같은 값끼리는 원래 순서를 지킨다.
+//   ["bb", "a", "ccc"].sort_by(s => -len(s))  // → [ccc, bb, a]
+fn sort_by(items: list, key: fn) -> list {}
+
+// 뒤집은 새 리스트.
+//   reverse([1, 2, 3])  // → [3, 2, 1]
+fn reverse(items: list) -> list {}
+
+// 원소마다 함수를 부른 결과의 리스트. 동시에 하려면 parallel_map.
+//   [1, 2, 3].map(x => x * 10)  // → [10, 20, 30]
+fn map(items: list, function: fn) -> list {}
+
+// 함수가 참을 돌려준 원소만 남긴다.
+//   [1, 2, 3, 4].filter(x => x % 2 == 0)  // → [2, 4]
+fn filter(items: list, function: fn) -> list {}
+
+// 앞에서부터 하나로 모은다: function(모은 값, 원소).
+//   reduce([1, 2, 3], (acc, x) => acc * x, 1)  // → 6
+fn reduce(items: list, function: fn, initial) {}
+
+// 함수가 참을 돌려주는 원소가 하나라도 있는가.
+//   any([1, 2], x => x > 1)  // → true
+fn any(items: list, function: fn) -> bool {}
+
+// 모든 원소에 함수가 참을 돌려주는가.
+//   all([1, 2], x => x > 1)  // → false
+fn all(items: list, function: fn) -> bool {}
+
+// 안의 리스트를 한 단계 펼친다.
+//   flat([[1, 2], [3], 4])  // → [1, 2, 3, 4]
+fn flat(items: list) -> list {}
+
+// 번호를 붙인다: [[0, 값], [1, 값], ...]
+//   enumerate(["가", "나"], 1)  // → [[1, 가], [2, 나]]
+fn enumerate(items: list, start: int = nil) -> list[list] {}
+
+// 두 리스트를 짝짓는다. 짧은 쪽까지만.
+//   zip([1, 2], ["a", "b"])  // → [[1, a], [2, b]]
+fn zip(a: list, b: list) -> list[list] {}
+
+// 숫자들의 합.
+//   sum([1, 2, 3])  // → 6
+fn sum(items: list) -> int | float {}
+
+// 순서를 지키며 중복을 뺀다.
+//   unique([3, 1, 3, 2, 1])  // → [3, 1, 2]
+fn unique(items: list) -> list {}
+
+// 부분을 꺼낸다. 범위를 벗어나면 있는 만큼. 문법 xs[start:end]는 음수도 받는다.
+//   slice([1, 2, 3, 4], 1, 3)  // → [2, 3]
+//   slice("안녕하세요", 2)  // → 하세요
+fn slice(value: list | str | bytes, start: int, end: int = nil) {}
+
+// 처음 나오는 위치. 없으면 -1. 있는지만 볼 때는 `x in xs`.
+//   index_of(["a", "b"], "b")  // → 1
+fn index_of(items: list, value) -> int {}
+
+// 합집합: a 뒤에 b의 새 원소. 중복은 뺀다.
+//   union([1, 2], [2, 3])  // → [1, 2, 3]
+fn union(a: list, b: list) -> list {}
+
+// 교집합: a의 원소 중 b에도 있는 것.
+//   intersect([1, 2], [2, 3])  // → [2]
+fn intersect(a: list, b: list) -> list {}
+
+// 차집합: a의 원소 중 b에 없는 것.
+//   difference([1, 2], [2, 3])  // → [1]
+fn difference(a: list, b: list) -> list {}
+
+// ── 맵 ──
+
+// 키들 (넣은 순서).
+//   keys({b: 1, a: 2})  // → [b, a]
+fn keys(map: map) -> list {}
+
+// 값들 (넣은 순서).
+//   values({b: 1, a: 2})  // → [1, 2]
+fn values(map: map) -> list {}
+
+// 키가 있는가. `k in m`과 같다.
+//   has({a: nil}, "a")  // → true
+fn has(map: map, key: str | int) -> bool {}
+
+// 키(또는 리스트의 위치)에 있는 값. 없으면 default — m[k]와 달리 에러가 나지 않는다.
+//   get({a: 1}, "b", 0)  // → 0
+//   get([10, 20], 5)  // → nil
+fn get(container: map | list, key: str | int, default = nil) {}
+
+// 합친 새 맵. 같은 키는 b의 값이 이긴다. {...a, ...b}와 같다.
+//   merge({a: 1, b: 1}, {b: 2})  // → {a: 1, b: 2}
+fn merge(a: map, b: map) -> map {}
+
+// 주어진 키들을 뺀 새 맵.
+//   omit({id: 1, password: "x"}, "password")  // → {id: 1}
+fn omit(map: map, key: str | int, ...keys: list[str | int]) -> map {}
+
+// ── 문자열 ──
+
+// 구분자로 나눈다. 구분자를 생략하면 공백 덩어리로 나누고 앞뒤 공백은 무시한다.
+//   split("a,b,,c", ",")  // → [a, b, , c]
+//   split("  a  b ")  // → [a, b]
+fn split(text: str, separator: str = nil) -> list[str] {}
+
+// 구분자를 사이에 넣어 하나의 글로 잇는다. 원소는 print처럼 글로 바꾼다.
+//   join([1, 2, 3], "-")  // → 1-2-3
+fn join(items: list, separator: str) -> str {}
+
+// 앞뒤 공백을 뺀다.
+//   trim("  a b ")  // → a b
+fn trim(text: str) -> str {}
+
+// 앞쪽 공백을 뺀다.
+//   trim_start("  a")  // → a
+fn trim_start(text: str) -> str {}
+
+// 뒤쪽 공백을 뺀다.
+//   trim_end("a  ") + "|"  // → a|
+fn trim_end(text: str) -> str {}
+
+// 찾은 것을 모두 바꾼다. 패턴으로 바꾸려면 regex_replace.
+//   replace("a-b-c", "-", "+")  // → a+b+c
+fn replace(text: str, from: str, to: str) -> str {}
+
+// 글 안에 들어 있는가. `sub in text`와 같다. 리스트에는 `x in xs`.
+//   contains("bang", "an")  // → true
+fn contains(text: str, sub: str) -> bool {}
+
+// 이 글로 시작하는가.
+//   starts_with("bang", "ba")  // → true
+fn starts_with(text: str, prefix: str) -> bool {}
+
+// 이 글로 끝나는가.
+//   ends_with("main.bang", ".bang")  // → true
+fn ends_with(text: str, suffix: str) -> bool {}
+
+// 대문자로.
+//   upper("abc")  // → ABC
+fn upper(text: str) -> str {}
+
+// 소문자로.
+//   lower("ABC")  // → abc
+fn lower(text: str) -> str {}
+
+// 처음 나오는 위치(글자 수). 없으면 -1.
+//   find("가나다", "다")  // → 2
+fn find(text: str, sub: str) -> int {}
+
+// 한 글자씩의 리스트.
+//   chars("한글")  // → [한, 글]
+fn chars(text: str) -> list[str] {}
+
+// n번 되풀이한 글.
+//   repeat("ab", 3)  // → ababab
+fn repeat(text: str, times: int) -> str {}
+
+// 첫 글자의 유니코드 번호.
+//   ord("A")  // → 65
+fn ord(text: str) -> int {}
+
+// 유니코드 번호의 글자.
+//   chr(44032)  // → 가
+fn chr(code: int) -> str {}
+
+// {} 자리에 값을 차례로 넣는다. {:형식}으로 자릿수·정렬·진법을 정한다. 보통은 f"..."가 편하다.
+//   format("{} = {:.2f}", "pi", 3.14159)  // → pi = 3.14
+//   format("{:>5}|{:,}|{:x}", 42, 1234567, 255)  // →    42|1,234,567|ff
+fn format(template: str, ...values) -> str {}
+
+// ── 수학 ──
+
+// 절댓값.
+//   abs(-3)  // → 3
+fn abs(x: int | float) -> int | float {}
+
+// 제곱근.
+//   sqrt(16)  // → 4.0
+fn sqrt(x: float) -> float {}
+
+// 내림한 정수.
+//   floor(-1.5)  // → -2
+fn floor(x: float) -> int {}
+
+// 올림한 정수.
+//   ceil(1.2)  // → 2
+fn ceil(x: float) -> int {}
+
+// 반올림한 정수. 자릿수를 주면 소수점 아래 그만큼 남긴 실수.
+//   round(2.5)  // → 3
+//   round(3.14159, 2)  // → 3.14
+fn round(x: float, digits: int = nil) -> int | float {}
+
+// 거듭제곱. 정수끼리면 정수.
+//   pow(2, 10)  // → 1024
+fn pow(base: float, exponent: float) -> int | float {}
+
+// 가장 작은 값 — 리스트 하나를 주거나 값들을 나열한다. 빈 리스트는 에러.
+//   min([3, 1, 2])  // → 1
+//   min(3, 1)  // → 1
+fn min(first, ...rest) {}
+
+// 가장 큰 값 — 리스트 하나를 주거나 값들을 나열한다. 빈 리스트는 에러.
+//   max([3, 1, 2])  // → 3
+fn max(first, ...rest) {}
+
+// 정수 몫(내림). `/`는 언제나 실수를 낸다.
+//   idiv(7, 2)  // → 3
+//   idiv(-7, 2)  // → -4
+fn idiv(a: float, b: float) -> int | float {}
+
+// 최대공약수.
+//   gcd(12, 18)  // → 6
+fn gcd(a: int, b: int) -> int {}
+
+// 범위를 벗어나지 않게 한다.
+//   clamp(15, 0, 10)  // → 10
+fn clamp(value, low, high) {}
+
+// 부호: -1, 0, 1.
+//   sign(-2.5)  // → -1
+fn sign(x: float) -> int {}
+
+// 사인 (라디안).
+//   sin(0)  // → 0.0
+fn sin(x: float) -> float {}
+
+// 코사인 (라디안).
+//   cos(0)  // → 1.0
+fn cos(x: float) -> float {}
+
+// 탄젠트 (라디안).
+//   tan(0)  // → 0.0
+fn tan(x: float) -> float {}
+
+// 자연로그.
+//   log(1)  // → 0.0
+fn log(x: float) -> float {}
+
+// 밑이 10인 로그.
+//   log10(1000)  // → 3.0
+fn log10(x: float) -> float {}
+
+// e의 x제곱.
+//   exp(0)  // → 1.0
+fn exp(x: float) -> float {}
+
+// 원주율.
+//   round(pi(), 4)  // → 3.1416
+fn pi() -> float {}
+
+// 자연상수 e.
+//   round(e(), 4)  // → 2.7183
+fn e() -> float {}
+
+// ── 동시성 ──
+
+// 작업끼리 값을 주고받는 통로. 용량을 주면 그만큼만 쌓이고, 가득 차면 send가 기다린다.
+//   let c = channel()
+//   spawn (fn() { send(c, 1)  close(c) })()
+//   for v in c { print(v) }
+fn channel(capacity: int = nil) {}
+
+// 채널에 값을 보낸다. 값은 복사된다. 닫힌 채널이면 에러.
+fn send(channel, value) {}
+
+// 채널에서 값을 받는다. 올 때까지 기다린다. 닫혔고 남은 것이 없으면 nil.
+fn recv(channel) {}
+
+// 채널을 닫는다. 이미 보낸 값은 끝까지 받을 수 있다.
+fn close(channel) {}
+
+// 작업이 끝나기를 기다려 결과를 받는다. 값이 필요한 자리에서는 저절로 기다리므로 꼭 쓸 필요는 없다.
+fn wait(task) {}
+
+// 원소마다 함수를 동시에 부르고 결과를 원래 순서로 모은다. 하나가 실패하면 나머지를 멈추고 그 에러를 던진다.
+//   parallel_map([1, 2, 3], x => x * x)  // → [1, 4, 9]
+//   parallel_map(range(4), x => x + 1, 2)  // → [1, 2, 3, 4]
+fn parallel_map(items: list, function: fn, concurrency: int = nil) -> list {}
+
+// 여러 채널 중 먼저 값이 온 것: [채널의 위치, 값]. 모두 닫혔으면 nil.
+fn select(channels: list) -> list? {}
+
+// 함수를 부르되 시간 안에 끝나지 않으면 멈추고 timeout 에러를 던진다. 안에서 시작한 작업과 네트워크 대기도 끊는다.
+//   timeout(1000, () => 1 + 1)  // → 2
+fn timeout(ms: int, function: fn) {}
+
+// 작업에 멈추라고 알린다. 기다리지 않는다.
+fn cancel(task) {}
+
+// 작업이 끝났는가. 기다리지 않는다.
+fn is_done(task) -> bool {}
+
+// 함수들을 동시에 시작해 가장 먼저 성공한 결과를 돌려주고 나머지는 멈춘다.
+//   race([() => 1])  // → 1
+fn race(functions: list[fn]) {}
+
+// 지금 작업을 잠시 멈춘다.
+fn sleep(ms: int) {}
+
+// ── JSON과 CSV ──
+
+// JSON 글을 값으로. 형식이 틀리면 value 에러.
+//   json_parse("{\"a\": [1, null]}")  // → {a: [1, nil]}
+fn json_parse(text: str) {}
+
+// 값을 JSON 글로. 들여쓰기를 주면 여러 줄로.
+//   json_stringify({a: [1, nil]})  // → {"a":[1,null]}
+fn json_stringify(value, indent: int = nil) -> str {}
+
+// CSV 글을 행들의 리스트로. 따옴표 안의 콤마와 줄바꿈을 안다.
+//   csv_parse("a,b\n1,\"x,y\"\n")  // → [[a, b], [1, x,y]]
+fn csv_parse(text: str) -> list[list[str]] {}
+
+// 행들을 CSV 글로. 필요한 칸만 따옴표로 감싸고 nil은 빈 칸.
+//   csv_stringify([[1, "x,y", nil]]).trim()  // → 1,"x,y",
+fn csv_stringify(rows: list[list]) -> str {}
+
+// ── 시간과 난수 ──
+
+// 1970년부터 지금까지의 밀리초.
+fn now_ms() -> int {}
+
+// 밀리초 시각을 글로. 형식은 strftime과 같고, 시간대는 "+09:00"처럼 준다(기본 UTC).
+//   format_time(0)  // → 1970-01-01 00:00:00
+//   format_time(0, "%Y/%m/%d %H:%M", "+09:00")  // → 1970/01/01 09:00
+fn format_time(ms: int, format: str = nil, zone: str = nil) -> str {}
+
+// 글을 밀리초 시각으로. 형식을 생략하면 ISO 8601.
+//   parse_time("1970-01-01T09:00:00+09:00")  // → 0
+fn parse_time(text: str, format: str = nil, zone: str = nil) -> int {}
+
+// 0 이상 1 미만의 난수. 비밀 값에는 random_bytes나 uuid를 쓴다.
+fn random() -> float {}
+
+// low 이상 high 이하의 정수 난수.
+//   random_int(3, 3)  // → 3
+fn random_int(low: int, high: int) -> int {}
+
+// 암호용 난수 바이트. 토큰·키에 쓴다.
+//   len(random_bytes(16))  // → 16
+fn random_bytes(count: int) -> bytes {}
+
+// 새 UUID. 7을 주면 만든 시각 순으로 정렬되는 UUID(DB 키에 알맞음).
+//   len(uuid())  // → 36
+fn uuid(version: 4 | 7 = nil) -> str {}
+
+// ── 정규식 ──
+
+// 패턴에 맞는 곳이 있는가. 전체가 맞아야 하면 ^와 $를 쓴다.
+//   regex_match("a1b2", "\\d")  // → true
+fn regex_match(text: str, pattern: str) -> bool {}
+
+// 처음 맞은 글. 없으면 nil.
+//   regex_find("id=42", "\\d+")  // → 42
+fn regex_find(text: str, pattern: str) -> str? {}
+
+// 맞은 글 모두.
+//   regex_find_all("a1b22", "\\d+")  // → [1, 22]
+fn regex_find_all(text: str, pattern: str) -> list[str] {}
+
+// 처음 맞은 곳의 [전체, 그룹 1, ...]. 맞은 데 없는 그룹은 nil. 맞지 않으면 nil.
+//   regex_groups("2026-01", "(\\d+)-(\\d+)")  // → [2026-01, 2026, 01]
+fn regex_groups(text: str, pattern: str) -> list[str?]? {}
+
+// 맞은 곳마다 [전체, 그룹 1, ...].
+//   regex_groups_all("a1 b2", "([a-z])(\\d)")  // → [[a1, a, 1], [b2, b, 2]]
+fn regex_groups_all(text: str, pattern: str) -> list[list[str?]] {}
+
+// 맞은 곳을 모두 바꾼다. 바꿀 것은 글이거나, [전체, 그룹 1, ...]을 받아 글을 돌려주는 함수.
+//   regex_replace("a1b2", "\\d", "#")  // → a#b#
+//   regex_replace("a1b2", "\\d", g => str(int(g[0]) * 10))  // → a10b20
+fn regex_replace(text: str, pattern: str, replacement: str | fn) -> str {}
+
+// 맞은 곳을 경계로 나눈다.
+//   regex_split("a, b;c", "[,;]\\s*")  // → [a, b, c]
+fn regex_split(text: str, pattern: str) -> list[str] {}
+
+// 글자 그대로 찾는 패턴으로 바꾼다.
+//   regex_escape("1+1")  // → 1\+1
+fn regex_escape(text: str) -> str {}
+
+// ── 바이트와 부호화 ──
+
+// 글의 UTF-8 바이트.
+//   len(bytes_from_str("가"))  // → 3
+fn bytes_from_str(text: str) -> bytes {}
+
+// UTF-8 바이트를 글로. UTF-8이 아니면 value 에러.
+//   bytes_to_str(bytes_from_hex("6869"))  // → hi
+fn bytes_to_str(data: bytes) -> str {}
+
+// 16진수 글을 바이트로.
+//   bytes_from_hex("ff00")[0]  // → 255
+fn bytes_from_hex(text: str) -> bytes {}
+
+// 바이트를 16진수 글로.
+//   bytes_to_hex(bytes_from_str("hi"))  // → 6869
+fn bytes_to_hex(data: bytes) -> str {}
+
+// 해시. 16진수는 .bytes_to_hex()로. 암호 저장용이 아니다.
+//   hash("md5", "").bytes_to_hex()  // → d41d8cd98f00b204e9800998ecf8427e
+fn hash(algorithm: "sha256" | "sha512" | "sha1" | "md5", data: str | bytes) -> bytes {}
+
+// 키로 만든 메시지 인증 코드.
+//   len(hmac("sha256", "키", "내용"))  // → 32
+fn hmac(algorithm: "sha256" | "sha512" | "sha1" | "md5", key: str | bytes, data: str | bytes) -> bytes {}
+
+// base64 글로. "url"을 주면 주소에 써도 되는 글자만 쓴다.
+//   base64_encode("hi")  // → aGk=
+fn base64_encode(data: str | bytes, variant: "url" = nil) -> str {}
+
+// base64 글을 바이트로. 두 글자표를 모두 받는다.
+//   base64_decode("aGk").bytes_to_str()  // → hi
+fn base64_decode(text: str) -> bytes {}
+
+// 주소에 넣을 수 있게 바꾼다. 맵을 주면 쿼리 문자열을 만든다(nil인 값은 뺀다).
+//   url_encode("a b&c")  // → a%20b%26c
+//   url_encode({q: "가", page: 2})  // → q=%EA%B0%80&page=2
+fn url_encode(value: str | map) -> str {}
+
+// url_encode를 되돌린다.
+//   url_decode("a%20b")  // → a b
+fn url_decode(text: str) -> str {}
+
+// 주소를 나눈다. 없는 부분은 nil.
+//   url_parse("https://a.com/x?q=1").query  // → {q: 1}
+fn url_parse(url: str) -> {scheme: str?, host: str?, port: int?, path: str, query: map, fragment: str?} {}
+
+// ── 파일 ──
+
+// 글 파일을 통째로 읽는다(UTF-8).
+fn read_file(path: str) -> str {}
+
+// 파일을 쓴다. 있으면 덮어쓴다.
+fn write_file(path: str, data: str | bytes) {}
+
+// 파일 끝에 덧붙인다. 없으면 만든다.
+fn file_append(path: str, data: str | bytes) {}
+
+// 파일을 바이트로 읽는다.
+fn file_read_bytes(path: str) -> bytes {}
+
+// 줄마다 함수를 부른다. 큰 파일도 메모리에 다 올리지 않는다. false를 돌려주면 그만 읽는다.
+//   file_each_line("access.log", line => { print(line) })
+fn file_each_line(path: str, function: fn) {}
+
+// 파일이나 디렉터리가 있는가.
+//   file_exists("/없는/파일")  // → false
+fn file_exists(path: str) -> bool {}
+
+// 디렉터리인가.
+//   is_dir(".")  // → true
+fn is_dir(path: str) -> bool {}
+
+// 파일의 크기(바이트).
+fn file_size(path: str) -> int {}
+
+// 종류·크기·고친 시각(ms). 없으면 nil.
+//   file_info(".").type  // → dir
+fn file_info(path: str) -> {type: str, size: int, modified: int}? {}
+
+// 파일을 복사한다. 있으면 덮어쓴다.
+fn file_copy(from: str, to: str) {}
+
+// 파일을 옮기거나 이름을 바꾼다.
+fn file_move(from: str, to: str) {}
+
+// 파일을 지운다. 디렉터리는 dir_remove.
+fn file_remove(path: str) {}
+
+// 디렉터리 안의 이름들(정렬됨).
+fn list_dir(path: str) -> list[str] {}
+
+// 패턴에 맞는 경로들(정렬됨). *는 이름 안, **는 여러 단계, {a,b}는 둘 중 하나.
+//   glob("src/**/*.{bang,md}")
+fn glob(pattern: str) -> list[str] {}
+
+// 디렉터리를 만든다. 중간 경로도 만들고, 이미 있으면 그대로 둔다.
+fn dir_create(path: str) {}
+
+// 디렉터리를 지운다. true를 주면 안에 든 것까지.
+fn dir_remove(path: str, recursive: bool = nil) {}
+
+// 새 빈 임시 디렉터리의 경로. 지우는 것은 부른 쪽의 일이다.
+fn temp_dir() -> str {}
+
+// ── 경로 ──
+
+// 경로 조각을 잇는다.
+//   path_join("a", "b.txt").replace("\\", "/")  // → a/b.txt
+fn path_join(first: str, ...rest: list[str]) -> str {}
+
+// 마지막 이름.
+//   path_basename("a/b.txt")  // → b.txt
+fn path_basename(path: str) -> str {}
+
+// 마지막 이름을 뺀 앞부분.
+//   path_dirname("a/b.txt")  // → a
+fn path_dirname(path: str) -> str {}
+
+// 확장자 (점 없이).
+//   path_ext("a.tar.gz")  // → gz
+fn path_ext(path: str) -> str {}
+
+// 현재 디렉터리 기준의 절대 경로.
+fn path_abs(path: str) -> str {}
+
+// ── 시스템 ──
+
+// 프로그램을 실행한다. 셸을 거치지 않으므로 인자에 특수 문자가 있어도 안전하다. 종료 코드가 0이 아니어도 에러가 아니다.
+//   proc_run(["git", "status"]).stdout
+//   proc_run(["make"], {cwd: "build", on_line: line => { print(line) }})
+fn proc_run(
+    command: list,
+    // stdin: str·bytes·채널. env: 더할 환경 변수. on_line: 출력을 받는 대로 줄마다 부르고 false면 멈춘다
+    options: {stdin?: any, cwd?: str, env?: map, on_line?: fn} = nil,
+) -> {code: int?, stdout: any, stderr: str} {}
+
+// 환경 변수. 없으면 default.
+//   env_get("없는_변수", "기본")  // → 기본
+fn env_get(name: str, default = nil) {}
+
+// 현재 디렉터리.
+fn env_cwd() -> str {}
+
+// ── 데이터베이스 ──
+
+// SQLite 데이터베이스를 연다. 없으면 만든다. ":memory:"는 메모리에만 둔다.
+//   let db = db_open("app.db")
+fn db_open(path: str, options: {readonly?: bool} = nil) {}
+
+// 조회한 행들. 값은 SQL에 이어 붙이지 말고 ?나 :이름 자리에 넣는다.
+//   db_query(db, "select * from users where id = ?", [id])
+//   db_query(db, "select * from users where name = :name", {name: "kim"})
+fn db_query(db, sql: str, values: list | map = nil) -> list[map] {}
+
+// 바꾸는 SQL을 실행한다: {바뀐 행 수, 마지막 행 번호}.
+//   db_exec(db, "insert into users (name) values (?)", ["kim"]).last_id
+fn db_exec(db, sql: str, values: list | map = nil) -> {changes: int, last_id: int} {}
+
+// 함수 안의 변경을 한 덩어리로. 에러가 나면 모두 되돌린다.
+//   db_transaction(db, () => { db_exec(db, "delete from users") })
+fn db_transaction(db, function: fn) {}
+
+// 연결을 닫는다. 프로그램이 끝날 때는 저절로 닫힌다.
+fn db_close(db) {}
+
+// ── HTTP ──
+
+// GET 요청. 4xx·5xx도 에러가 아니라 status로 온다.
+//   http_get("https://api.example.com/users", {authorization: "Bearer ..."})
+fn http_get(
+    url: str,
+    headers: map = nil,
+    // on_line: 본문을 받는 대로 줄마다(SSE). save_to: 파일로 받기. bytes: body를 bytes로. timeout_ms: 0이면 무제한
+    options: {timeout_ms?: int, on_line?: fn, redirects?: int, bytes?: bool, save_to?: str} = nil,
+) -> {status: int, headers: map, body: any, url: str} {}
+
+// POST 요청. 본문이 맵이나 리스트면 JSON으로 보낸다.
+//   http_post("https://api.example.com/users", {name: "kim"}).status
+fn http_post(
+    url: str,
+    body: str | bytes | map | list | nil,
+    headers: map = nil,
+    options: {timeout_ms?: int, on_line?: fn, redirects?: int, bytes?: bool, save_to?: str} = nil,
+) -> {status: int, headers: map, body: any, url: str} {}
+
+// 메서드를 골라 요청한다.
+//   http_request("DELETE", "https://api.example.com/users/1")
+fn http_request(
+    method: str,
+    url: str,
+    body: str | bytes | map | list = nil,
+    headers: map = nil,
+    options: {timeout_ms?: int, on_line?: fn, redirects?: int, bytes?: bool, save_to?: str} = nil,
+) -> {status: int, headers: map, body: any, url: str} {}
+
+// 웹 서버. 요청마다 새 작업에서 처리기를 부른다. 라우터·JSON·쿠키는 std/http에 있다.
+//   http_serve("127.0.0.1:8080", req => f"안녕하세요, {req.path}")
+fn http_serve(
+    // 포트 0은 빈 포트
+    address: str,
+    // {method, path, query, headers, body, body_bytes, url, peer}를 받아 글·리스트(JSON)·nil(204)·{status, headers, body}를 돌려준다
+    handler: fn,
+    options: {
+        // 듣기 시작하면 주소를 받는다
+        on_listen?: fn,
+        timeout_ms?: int, max_body?: int, concurrency?: int, grace_ms?: int,
+        read_timeout_ms?: int, idle_timeout_ms?: int,
+    } = nil,
+) {}
+
+// ── TCP ──
+
+// 주소에서 연결을 기다릴 소켓을 연다.
+//   let server = tcp_listen("127.0.0.1:9000")
+fn tcp_listen(address: str) {}
+
+// 다음 연결을 기다린다.
+fn tcp_accept(server) {}
+
+// 주소에 연결한다.
+//   let conn = tcp_connect("127.0.0.1:9000")
+fn tcp_connect(address: str) {}
+
+// 온 만큼(최대 4096바이트) 글로 읽는다. 연결이 끝났으면 "".
+fn tcp_read(conn) -> str {}
+
+// marker가 나올 때까지 읽는다.
+fn tcp_read_until(conn, marker: str) -> str {}
+
+// 온 만큼(최대 4096바이트) 바이트로 읽는다. 연결이 끝났으면 빈 bytes.
+fn tcp_read_bytes(conn) -> bytes {}
+
+// 모두 보낸다.
+fn tcp_write(conn, data: str | bytes) {}
+
+// 파일을 그대로 보낸다. 보낸 바이트 수를 돌려준다.
+fn tcp_send_file(conn, path: str) -> int {}
+
+// 읽기를 기다릴 시간. 0이면 무제한.
+fn tcp_set_timeout(conn, ms: int) {}
+
+// 연결이나 듣는 소켓을 닫는다.
+fn tcp_close(conn) {}
+
+// 이전 방식의 서버: 처리기가 요청 글을 받아 응답 글을 돌려준다. 새 코드는 http_serve를 쓴다.
+fn serve_event(address: str, handler: fn) {}

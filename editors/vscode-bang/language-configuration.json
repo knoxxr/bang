@@ -1,6 +1,7 @@
 {
   "comments": {
-    "lineComment": "//"
+    "lineComment": "//",
+    "blockComment": ["/*", "*/"]
   },
   "brackets": [
     ["{", "}"],
@@ -31,10 +32,5 @@
       }
     }
   ],
-  "folding": {
-    "markers": {
-      "start": "\\{",
-      "end": "\\}"
-    }
-  }
+  "wordPattern": "[\\p{L}_][\\p{L}\\p{N}_]*"
 }

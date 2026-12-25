@@ -587,12 +587,17 @@ pub(crate) fn as_float(v: &VmValue, span: Span) -> Res<f64> {
     })
 }
 
+/// range의 인자.
 pub(crate) fn as_int(v: &VmValue, span: Span) -> Res<i64> {
     match v {
         VmValue::Int(n) => Ok(*n),
-        VmValue::Float(n) => Ok(*n as i64),
+        VmValue::Float(x) => {
+            let m = format!("range(): 정수 필요, 실수 {} 발견 (정수 몫은 idiv(a, b))", crate::value::fmt_float(*x));
+            Err(RuntimeError::new(m, span).with_kind(kind::ARGUMENT))
+        }
         other => {
-            Err(RuntimeError::new(format!("정수 필요, {} 발견", other.type_name()), span).with_kind(kind::ARGUMENT))
+            let m = format!("range(): 정수 필요, {} 발견", other.type_name());
+            Err(RuntimeError::new(m, span).with_kind(kind::ARGUMENT))
         }
     }
 }

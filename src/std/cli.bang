@@ -16,20 +16,20 @@
 // - 돌려준 값이 nil이 아니면 출력한다 (맵·리스트는 JSON).
 // - 잘못 부르면 사용법을 stderr에 보이고 종료 코드 2로 끝난다.
 
-fn fail(message, usage) {
+fn _fail(message, usage) {
     throw {kind: "usage", message: message, usage: usage}
 }
 
-fn option_name(name) { return replace(name, "_", "-") }
+fn _option_name(name) { return replace(name, "_", "-") }
 
 // 타입 스키마에서 이 값이 될 수 있는 종류들
-fn kinds(s: map) {
+fn _kinds(s: map) {
     if has(s, "enum") { return ["enum"] }
     if has(s, "const") { return ["enum"] }
     for k in ["anyOf", "oneOf"] {
         if has(s, k) {
             let out = []
-            for one in s[k] { out += kinds(one) }
+            for one in s[k] { out += _kinds(one) }
             return unique(out)
         }
     }
@@ -38,20 +38,20 @@ fn kinds(s: map) {
     return if type(t) == "List" { t } else { [t] }
 }
 
-fn choices(s: map) {
+fn _choices(s: map) {
     if has(s, "enum") { return s["enum"].map(str) }
     if has(s, "const") { return [str(s["const"])] }
     let out = []
     for k in ["anyOf", "oneOf"] {
-        for one in get(s, k, []) { out += choices(one) }
+        for one in get(s, k, []) { out += _choices(one) }
     }
     return out
 }
 
 // 글자를 매개변수의 타입에 맞는 값으로 바꾼다.
-fn convert(text: str, s: map, label: str, usage: str) {
-    let ks = kinds(s)
-    let allowed = choices(s)
+fn _convert(text: str, s: map, label: str, usage: str) {
+    let ks = _kinds(s)
+    let allowed = _choices(s)
     if len(allowed) > 0 and text in allowed {
         for v in get(s, "enum", []) { if str(v) == text { return v } }
         return text
@@ -63,71 +63,71 @@ fn convert(text: str, s: map, label: str, usage: str) {
     if "boolean" in ks and text in ["true", "false"] { return text == "true" }
     if "string" in ks or "any" in ks { return text }
     if "object" in ks or "array" in ks {
-        try { return json_parse(text) } catch e { fail(f"{label}: JSON이 아님 — {e.message}", usage) }
+        try { return json_parse(text) } catch e { _fail(f"{label}: JSON이 아님 — {e.message}", usage) }
     }
     let want = if len(allowed) > 0 { join(allowed, ", ") + " 중 하나" } else {
         join(ks.filter(k => k != "null").map(k => get({integer: "정수", number: "수", boolean: "true/false"}, k, k)), " 또는 ")
     }
-    fail(f"{label}: {want}여야 함, '{text}' 발견", usage)
+    _fail(f"{label}: {want}여야 함, '{text}' 발견", usage)
 }
 
 // 함수 하나의 명령줄 모양
-fn describe(f, program: str) {
+fn _describe(f, program: str) {
     let info = fn_info(f)
     let props = info.params.properties
     let required = get(info.params, "required", [])
     let positional = []
     let options = []
     for name, s in props {
-        let p = {name: name, schema: s, many: "array" in kinds(s), flag: "boolean" in kinds(s), doc: get(s, "description", "")}
+        let p = {name: name, schema: s, many: "array" in _kinds(s), flag: "boolean" in _kinds(s), doc: get(s, "description", "")}
         if name in required { positional += [p] } else if p.many and not has(s, "default") { positional += [{...p, optional: true}] } else { options += [p] }
     }
     let line = "사용법: " + program
     if len(options) > 0 { line += " [옵션]" }
     for p in positional {
-        let shown = option_name(p.name) + (if p.many { "..." } else { "" })
+        let shown = _option_name(p.name) + (if p.many { "..." } else { "" })
         line += if has(p, "optional") { f" [{shown}]" } else { f" <{shown}>" }
     }
     return {info: info, positional: positional, options: options, line: line}
 }
 
 // 화면에서 차지하는 칸 수 (한글·한자는 두 칸)
-fn cells(s: str) { return len(s) + len(regex_find_all(s, "[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹯＀-｠]")) }
+fn _cells(s: str) { return len(s) + len(regex_find_all(s, "[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹯＀-｠]")) }
 
-fn table(rows: list) {
-    let width = max([0] + rows.map(r => cells(r[0])))
-    return join(rows.map(r => regex_replace("  " + r[0] + repeat(" ", width - cells(r[0]) + 2) + r[1], "\\s+$", "")), "\n")
+fn _table(rows: list) {
+    let width = max([0] + rows.map(r => _cells(r[0])))
+    return join(rows.map(r => regex_replace("  " + r[0] + repeat(" ", width - _cells(r[0]) + 2) + r[1], "\\s+$", "")), "\n")
 }
 
-fn help(d: map) {
+fn _help(d: map) {
     let parts = []
     if d.info.doc != nil and d.info.doc != "" { parts += [d.info.doc] }
     parts += [d.line]
     if d.positional.any(p => p.doc != "") {
-        parts += ["인자:\n" + table(d.positional.map(p => [option_name(p.name), p.doc]))]
+        parts += ["인자:\n" + _table(d.positional.map(p => [_option_name(p.name), p.doc]))]
     }
     let rows = []
     for o in d.options {
-        let left = "--" + option_name(o.name)
-        if not o.flag { left += " <" + (if len(choices(o.schema)) > 0 { join(choices(o.schema), "|") } else { "값" }) + ">" }
+        let left = "--" + _option_name(o.name)
+        if not o.flag { left += " <" + (if len(_choices(o.schema)) > 0 { join(_choices(o.schema), "|") } else { "값" }) + ">" }
         let default = get(o.schema, "default")
         let right = o.doc
         if default != nil and default != false and default != [] { right = trim(right + f" (기본값: {default})") }
         rows += [[left, right]]
     }
     rows += [["--help", "이 도움말"]]
-    parts += ["옵션:\n" + table(rows)]
+    parts += ["옵션:\n" + _table(rows)]
     return join(parts, "\n\n")
 }
 
 // 명령줄 인자 → {인자 이름: 값}. --help면 nil.
-fn parse_args(d: map, argv: list) {
+fn _parse_args(d: map, argv: list) {
     let out = {}
     let free = []
     let i = 0
     let only_free = false
     let by_name = {}
-    for p in d.options + d.positional { by_name[option_name(p.name)] = p }
+    for p in d.options + d.positional { by_name[_option_name(p.name)] = p }
     while i < len(argv) {
         let a = argv[i]
         i += 1
@@ -147,17 +147,17 @@ fn parse_args(d: map, argv: list) {
             key = key[3:]
             negated = true
         }
-        if not starts_with(a, "--") or not has(by_name, key) { fail(f"모르는 옵션: {a}", d.line) }
+        if not starts_with(a, "--") or not has(by_name, key) { _fail(f"모르는 옵션: {a}", d.line) }
         let p = by_name[key]
         let v = true
         if eq >= 0 {
-            if negated { fail(f"--no-{key}에는 값을 줄 수 없음", d.line) }
-            v = convert(a[eq + 1:], if p.many { get(p.schema, "items", {}) } else { p.schema }, "--" + key, d.line)
+            if negated { _fail(f"--no-{key}에는 값을 줄 수 없음", d.line) }
+            v = _convert(a[eq + 1:], if p.many { get(p.schema, "items", {}) } else { p.schema }, "--" + key, d.line)
         } else if p.flag {
             v = not negated
         } else {
-            if i >= len(argv) { fail(f"--{key}에 값이 필요함", d.line) }
-            v = convert(argv[i], if p.many { get(p.schema, "items", {}) } else { p.schema }, "--" + key, d.line)
+            if i >= len(argv) { _fail(f"--{key}에 값이 필요함", d.line) }
+            v = _convert(argv[i], if p.many { get(p.schema, "items", {}) } else { p.schema }, "--" + key, d.line)
             i += 1
         }
         if p.many { out[p.name] = get(out, p.name, []) + [v] } else { out[p.name] = v }
@@ -167,32 +167,32 @@ fn parse_args(d: map, argv: list) {
         if p.many {
             // 뒤에 오는 자리들의 몫은 남긴다
             let take = max(0, len(free) - (len(waiting) - n - 1))
-            if take == 0 and not has(p, "optional") { fail(f"'{option_name(p.name)}'이 필요함", d.line) }
-            out[p.name] = free[:take].map(t => convert(t, get(p.schema, "items", {}), option_name(p.name), d.line))
+            if take == 0 and not has(p, "optional") { _fail(f"'{_option_name(p.name)}'이 필요함", d.line) }
+            out[p.name] = free[:take].map(t => _convert(t, get(p.schema, "items", {}), _option_name(p.name), d.line))
             free = free[take:]
         } else {
-            if len(free) == 0 { fail(f"'{option_name(p.name)}'이 필요함", d.line) }
-            out[p.name] = convert(free[0], p.schema, option_name(p.name), d.line)
+            if len(free) == 0 { _fail(f"'{_option_name(p.name)}'이 필요함", d.line) }
+            out[p.name] = _convert(free[0], p.schema, _option_name(p.name), d.line)
             free = free[1:]
         }
     }
-    if len(free) > 0 { fail(f"남는 인자: {join(free, " ")}", d.line) }
+    if len(free) > 0 { _fail(f"남는 인자: {join(free, " ")}", d.line) }
     return out
 }
 
-fn show(v) {
+fn _show(v) {
     if v == nil { return nil }
     print(if type(v) in ["Map", "List"] { json_stringify(v, 2) } else { v })
 }
 
-fn run_one(f, program, argv) {
-    let d = describe(f, program)
-    let given = parse_args(d, argv)
+fn _run_one(f, program, argv) {
+    let d = _describe(f, program)
+    let given = _parse_args(d, argv)
     if given == nil {
-        print(help(d))
+        print(_help(d))
         return nil
     }
-    show(f(...given))
+    _show(f(...given))
 }
 
 // 함수(또는 {이름: 함수} 맵)를 명령줄 인자로 부른다.
@@ -200,22 +200,22 @@ fn run(target, argv: list? = nil, name: str? = nil) {
     let given = argv ?? args()[1:]
     let program = name ?? path_basename(get(args(), 0, "bang"))
     try {
-        if type(target) != "Map" { return run_one(target, program, given) }
+        if type(target) != "Map" { return _run_one(target, program, given) }
         let usage = f"사용법: {program} <명령> [인자]"
         let rows = []
-        for key, f in target { rows += [[option_name(str(key)), split(fn_info(f).doc ?? "", "\n")[0]]] }
-        let listing = usage + "\n\n명령:\n" + table(rows) + f"\n\n명령마다: {program} <명령> --help"
-        if len(given) == 0 { fail("명령이 필요함", listing) }
+        for key, f in target { rows += [[_option_name(str(key)), split(fn_info(f).doc ?? "", "\n")[0]]] }
+        let listing = usage + "\n\n명령:\n" + _table(rows) + f"\n\n명령마다: {program} <명령> --help"
+        if len(given) == 0 { _fail("명령이 필요함", listing) }
         if given[0] in ["--help", "-h", "help"] {
             print(listing)
             return nil
         }
         for key, f in target {
-            if option_name(str(key)) == option_name(given[0]) {
-                return run_one(f, f"{program} {given[0]}", given[1:])
+            if _option_name(str(key)) == _option_name(given[0]) {
+                return _run_one(f, f"{program} {given[0]}", given[1:])
             }
         }
-        fail(f"모르는 명령: {given[0]}", listing)
+        _fail(f"모르는 명령: {given[0]}", listing)
     } catch e {
         if type(e) == "Map" and get(e, "kind") == "usage" {
             print_err(f"{e.message}\n{e.usage}")

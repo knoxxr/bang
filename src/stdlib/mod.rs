@@ -25,7 +25,7 @@ mod csv;
 pub(crate) mod db;
 pub(crate) mod encoding;
 mod fs;
-mod json;
+pub(crate) mod json;
 mod math;
 mod net;
 mod regex;

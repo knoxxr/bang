@@ -21,7 +21,7 @@ let CURRENT = "2026-07-28"
 let HANDSHAKE = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 let META = "io.modelcontextprotocol/"
 
-fn failure(id, code: int, message: str, data = nil) {
+fn _failure(id, code: int, message: str, data = nil) {
     let e = {code: code, message: message}
     if data != nil { e.data = data }
     return {jsonrpc: "2.0", id: id, error: e}
@@ -29,37 +29,37 @@ fn failure(id, code: int, message: str, data = nil) {
 
 // ── 서버 ──
 
-fn is_object_schema(s) { return s != nil and get(s, "type") == "object" and has(s, "properties") }
+fn _is_object_schema(s) { return s != nil and get(s, "type") == "object" and has(s, "properties") }
 
 // 돌려주는 값에는 타입에 적지 않은 항목이 더 있을 수 있다 — 스키마도 그렇게 말한다.
-fn open_schema(s) {
-    if kind_of(s) == "List" { return s.map(open_schema) }
+fn _open_schema(s) {
+    if kind_of(s) == "List" { return s.map(_open_schema) }
     if kind_of(s) != "Map" { return s }
     let out = {}
-    for k, v in s { if k != "additionalProperties" or v != false { out[k] = open_schema(v) } }
+    for k, v in s { if k != "additionalProperties" or v != false { out[k] = _open_schema(v) } }
     return out
 }
 
-fn describe(t: map) {
+fn _describe(t: map) {
     let out = {name: t.name, description: t.description, inputSchema: t.schema}
-    if is_object_schema(t.returns) { out.outputSchema = open_schema(t.returns) }
+    if _is_object_schema(t.returns) { out.outputSchema = _open_schema(t.returns) }
     for k in ["title", "annotations"] { if has(t, k) { out[k] = t[k] } }
     return out
 }
 
-fn content_block(part) {
+fn _content_block(part) {
     if kind_of(part) == "Str" { return {type: "text", text: part} }
     return {type: "image", data: part.data, mimeType: part.media_type}
 }
 
 // 도구가 print한 것은 stderr로 보낸다 — stdout은 프로토콜이 쓴다.
-fn call_tool(t: map, input) {
+fn _call_tool(t: map, input) {
     let ran = capture(() => tool.run(t, input))
     if ran.output != "" { print_err(trim(ran.output)) }
     let r = ran.value
     if not r.ok { return {content: [{type: "text", text: r.error}], isError: true} }
-    let out = {content: tool.parts(r.value).map(content_block), isError: false}
-    if is_object_schema(t.returns) and kind_of(r.value) == "Map" { out.structuredContent = r.value }
+    let out = {content: tool.parts(r.value).map(_content_block), isError: false}
+    if _is_object_schema(t.returns) and kind_of(r.value) == "Map" { out.structuredContent = r.value }
     return out
 }
 
@@ -68,7 +68,7 @@ fn responder(tools: list, name: str = "bang", version: str = "1.0.0", instructio
     let all = tool.all(tools)
     let by_name = {}
     for t in all { by_name[t.name] = t }
-    let listed = all.map(describe)
+    let listed = all.map(_describe)
     let me = {name: name, version: version}
 
     fn answer(method: str, params: map, modern: bool) {
@@ -94,7 +94,7 @@ fn responder(tools: list, name: str = "bang", version: str = "1.0.0", instructio
             "tools/call" => {
                 let t = get(by_name, get(params, "name") ?? "")
                 if t == nil { throw {code: -32602, message: f"그런 도구가 없음: {get(params, "name")}"} }
-                return call_tool(t, get(params, "arguments") ?? {})
+                return _call_tool(t, get(params, "arguments") ?? {})
             }
             _ => { throw {code: -32601, message: f"지원하지 않는 메서드: {method}"} }
         }
@@ -102,7 +102,7 @@ fn responder(tools: list, name: str = "bang", version: str = "1.0.0", instructio
 
     return fn(msg) {
         if kind_of(msg) != "Map" or get(msg, "jsonrpc") != "2.0" {
-            return failure(nil, -32600, "JSON-RPC 2.0 메시지가 아님")
+            return _failure(nil, -32600, "JSON-RPC 2.0 메시지가 아님")
         }
         let id = get(msg, "id")
         let method = get(msg, "method")
@@ -112,10 +112,10 @@ fn responder(tools: list, name: str = "bang", version: str = "1.0.0", instructio
         let version_asked = get(meta, META + "protocolVersion")
         let modern = version_asked != nil
         if modern and version_asked != CURRENT {
-            return failure(id, -32022, f"지원하지 않는 프로토콜 판: {version_asked}", {supported: [CURRENT], requested: version_asked})
+            return _failure(id, -32022, f"지원하지 않는 프로토콜 판: {version_asked}", {supported: [CURRENT], requested: version_asked})
         }
         if modern and not has(meta, META + "clientCapabilities") {
-            return failure(id, -32602, f"_meta에 {META}clientCapabilities가 없음")
+            return _failure(id, -32602, f"_meta에 {META}clientCapabilities가 없음")
         }
         try {
             let result = answer(method, params, modern)
@@ -126,7 +126,7 @@ fn responder(tools: list, name: str = "bang", version: str = "1.0.0", instructio
             return {jsonrpc: "2.0", id: id, result: result}
         } catch e {
             let known = kind_of(e) == "Map" and has(e, "code")
-            return failure(id, if known { e.code } else { -32603 }, tool.error_text(e))
+            return _failure(id, if known { e.code } else { -32603 }, tool.error_text(e))
         }
     }
 }
@@ -150,7 +150,7 @@ fn serve(tools: list, options: map = {}) {
         try {
             msg = json_parse(line)
         } catch e {
-            print(json_stringify(failure(nil, -32700, e.message)))
+            print(json_stringify(_failure(nil, -32700, e.message)))
             continue
         }
         let method = if kind_of(msg) == "Map" { get(msg, "method") } else { nil }
@@ -199,19 +199,19 @@ fn handler(tools: list, options: map = {}, origins: list[str] = []) {
 
     return fn(req) {
         if req.method != "POST" { return {status: 405, headers: {Allow: "POST"}, body: ""} }
-        if not allowed(get(req.headers, "origin")) { return json(403, failure(nil, -32600, "허락되지 않은 출처(Origin)")) }
+        if not allowed(get(req.headers, "origin")) { return json(403, _failure(nil, -32600, "허락되지 않은 출처(Origin)")) }
         if not lower(get(req.headers, "content-type", "")).starts_with("application/json") {
-            return json(415, failure(nil, -32600, "Content-Type은 application/json이어야 함"))
+            return json(415, _failure(nil, -32600, "Content-Type은 application/json이어야 함"))
         }
         let msg = nil
-        try { msg = json_parse(req.body) } catch e { return json(400, failure(nil, -32700, e.message)) }
+        try { msg = json_parse(req.body) } catch e { return json(400, _failure(nil, -32700, e.message)) }
         if kind_of(msg) == "List" {
             let replies = msg.map(respond).filter(r => r != nil)
             return if len(replies) == 0 { {status: 202, body: ""} } else { json(200, replies) }
         }
         if kind_of(msg) == "Map" and kind_of(get(msg, "method")) == "Str" and get(msg, "id") != nil {
             let problem = header_problem(req, msg)
-            if problem != nil { return json(400, failure(msg.id, -32020, problem)) }
+            if problem != nil { return json(400, _failure(msg.id, -32020, problem)) }
         }
         let r = respond(msg)
         if r == nil { return {status: 202, body: ""} }
@@ -224,7 +224,7 @@ fn handler(tools: list, options: map = {}, origins: list[str] = []) {
 // ── 클라이언트 ──
 
 // 결과의 조각들을 bang 값으로: 구조가 있는 결과는 그대로, 글은 str, 그림은 tool.image 맵
-fn read_result(r: map) {
+fn _read_result(r: map) {
     let out = []
     for c in get(r, "content") ?? [] {
         match c {
@@ -241,7 +241,7 @@ fn read_result(r: map) {
 }
 
 // exchange(메시지) → 답 메시지 위에 initialize·목록·호출을 얹는다.
-fn make_client(exchange, name: str, version: str) {
+fn _make_client(exchange, name: str, version: str) {
     let me = {name: name, version: version}
     let modern = false
 
@@ -270,7 +270,7 @@ fn make_client(exchange, name: str, version: str) {
     }
 
     fn call(tool_name: str, input: map = {}) {
-        return read_result(request("tools/call", {name: tool_name, arguments: input}))
+        return _read_result(request("tools/call", {name: tool_name, arguments: input}))
     }
 
     return {
@@ -297,7 +297,7 @@ fn make_client(exchange, name: str, version: str) {
     }
 }
 
-fn http_client(url: str, use: fn, headers: map, timeout_ms: int, name: str, version: str) {
+fn _http_client(url: str, use: fn, headers: map, timeout_ms: int, name: str, version: str) {
     let session = {}
 
     fn exchange(msg, wants_reply) {
@@ -338,7 +338,7 @@ fn http_client(url: str, use: fn, headers: map, timeout_ms: int, name: str, vers
         return found
     }
 
-    let client = make_client(exchange, name, version)
+    let client = _make_client(exchange, name, version)
     try {
         return use(client)
     } finally {
@@ -348,7 +348,7 @@ fn http_client(url: str, use: fn, headers: map, timeout_ms: int, name: str, vers
     }
 }
 
-fn stdio_client(command: list, use: fn, env: map, cwd, timeout_ms: int, name: str, version: str) {
+fn _stdio_client(command: list, use: fn, env: map, cwd, timeout_ms: int, name: str, version: str) {
     let to = channel()
     let from = channel()
     // 여러 작업이 한 서버에 물을 수 있게 차례를 지킨다. 표에 다음 번호를 담아 돌린다.
@@ -357,7 +357,7 @@ fn stdio_client(command: list, use: fn, env: map, cwd, timeout_ms: int, name: st
 
     let options = {stdin: to, env: env, on_line: line => send(from, line)}
     if cwd != nil { options.cwd = cwd }
-    let process = spawn run_server(command, options, from)
+    let process = spawn _run_server(command, options, from)
 
     fn receive(id) {
         while true {
@@ -372,7 +372,7 @@ fn stdio_client(command: list, use: fn, env: map, cwd, timeout_ms: int, name: st
                 // 서버가 되묻는 것: ping에는 답하고, 나머지는 못 한다고 답한다
                 if has(m, "id") {
                     let r = if m.method == "ping" { {jsonrpc: "2.0", id: m.id, result: {}} } else {
-                        failure(m.id, -32601, "지원하지 않음")
+                        _failure(m.id, -32601, "지원하지 않음")
                     }
                     send(to, json_stringify(r) + "\n")
                 }
@@ -396,7 +396,7 @@ fn stdio_client(command: list, use: fn, env: map, cwd, timeout_ms: int, name: st
     }
 
     try {
-        return use(make_client(exchange, name, version))
+        return use(_make_client(exchange, name, version))
     } finally {
         // 입력을 닫으면 서버는 스스로 끝난다. 2초 안에 끝나지 않으면 끝낸다.
         close(to)
@@ -409,7 +409,7 @@ fn stdio_client(command: list, use: fn, env: map, cwd, timeout_ms: int, name: st
     }
 }
 
-fn run_server(command, options, from) {
+fn _run_server(command, options, from) {
     try {
         proc_run(command, options)
     } finally {
@@ -428,8 +428,8 @@ fn with_client(
     name: str = "bang",
     version: str = "1.0.0",
 ) {
-    if kind_of(target) == "Str" { return http_client(target, use, headers, timeout_ms, name, version) }
-    return stdio_client(target, use, env, cwd, timeout_ms, name, version)
+    if kind_of(target) == "Str" { return _http_client(target, use, headers, timeout_ms, name, version) }
+    return _stdio_client(target, use, env, cwd, timeout_ms, name, version)
 }
 
 // bang mcp <파일>이 부른다: 파일에서 설명 주석이 있는 함수를 모두 도구로 내놓는다.

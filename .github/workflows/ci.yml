@@ -50,5 +50,5 @@ jobs:
         run: python3 wiki/tools/verify_wiki.py target/debug/bang
       - name: bang check (examples·src/std)
         run: ./target/debug/bang check examples src/std
-      - name: bang fmt --check (examples·tests·bench·eval·src/std)
-        run: ./target/debug/bang fmt --check examples tests bench eval src/std
+      - name: bang fmt --check (examples·tests·bench·eval·src)
+        run: ./target/debug/bang fmt --check examples tests bench eval src

@@ -120,11 +120,13 @@ bang run     [--dump-ast] <파일|->   실행 (바이트코드 VM — 유일한 
 bang compile -o <출력> <파일>   [실험적] AOT 컴파일 (C 트랜스파일 + cc/clang/gcc -O2)
                           정수·문자열·함수만 지원. 미지원 기능은 컴파일 에러
 bang check   [--json] [경로...]  오류 검사 + 정적 타입 검사 (실행 없음, --json: 기계가 읽는 진단)
+bang doc     [이름 | 모듈 [이름]]   문서 보기: 내장 함수, 표준 모듈, 내 모듈
+bang lsp                  편집기용 언어 서버 (오류 표시·자동 완성·이동·이름 바꾸기)
 bang build   [권한·한도] [-o 출력] [--include 경로] [파일]   bang 없이 도는 단독 실행 파일 만들기
 bang add/install/update/remove   git 의존성 (bang.toml·bang.lock)
 bang parse   <파일>       AST 출력
 bang tokenize <파일>      토큰 출력 (디버그)
-bang test   [경로...]     테스트 실행 (*_test.bang / test_*.bang 의 test_* 함수, 실패 시 exit 1)
+bang test   [--filter=글] [경로...]   테스트 실행 (*_test.bang / test_*.bang 의 test_* 함수, 실패 시 exit 1)
 bang mcp    [권한·한도] [--http 주소] <파일>   파일의 함수를 AI 도구로 내놓는 MCP 서버
 bang fmt     [--check] [경로...]   들여쓰기 정규화 (줄 안 내용은 바꾸지 않음)
 bang repl                 대화형 셸
@@ -414,9 +416,11 @@ fn id(v: any) -> any { return v }
 **정적 검사**: `bang check <파일>` 은 실행 전에 타입 힌트를 정적 분석해
 **확실한 충돌만** 보고한다(거짓 양성을 피하기 위해 동적/미지 타입은 통과).
 
+import한 모듈의 함수와 내장 함수까지 봅니다.
+
 ```bash
 $ bang check app.bang
-# 타입 오류: '...'은 int 인데 str 값이 대입됨   (let / 함수 인자 / 반환값 검사)
+app.bang:2:5: 타입 오류: 모듈 'db'에 'find_usr'이(가) 없습니다 — 'find_user'을(를) 쓰려던 것 아닌가요?
 ```
 
 ## 개발
