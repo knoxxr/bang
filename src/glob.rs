@@ -36,9 +36,9 @@ struct Walk<'a> {
 pub fn glob(pattern: &str, may_read: &dyn Fn(&Path) -> Result<(), String>) -> Result<Vec<String>, Error> {
     let pattern = if cfg!(windows) { pattern.replace('\\', "/") } else { pattern.to_string() };
     let dirs = pattern.ends_with('/');
-    let rooted = pattern.starts_with('/');
+    let (root, rest) = split_root(&pattern, cfg!(windows));
     let mut parts = Vec::new();
-    for p in pattern.split('/').filter(|p| !p.is_empty() && *p != ".") {
+    for p in rest.split('/').filter(|p| !p.is_empty() && *p != ".") {
         let wild = parts.iter().any(|p| !matches!(p, Part::Name(_)));
         parts.push(match p {
             "**" => Part::Deep,
@@ -51,8 +51,26 @@ pub fn glob(pattern: &str, may_read: &dyn Fn(&Path) -> Result<(), String>) -> Re
         });
     }
     let mut w = Walk { parts, dirs, may_read, out: BTreeSet::new() };
-    w.go(if rooted { PathBuf::from("/") } else { PathBuf::new() }, 0)?;
+    w.go(PathBuf::from(root), 0)?;
     Ok(w.out.into_iter().collect())
+}
+
+/// 시작하는 곳과 나머지. Windows의 `C:/a`는 `C:/`와 `a`, `//서버/공유/a`는 `//서버/공유/`와 `a`로 —
+/// `C:`에 `a`를 이으면 `C:a`(그 드라이브의 현재 폴더 기준)라는 다른 곳이 된다.
+fn split_root(pattern: &str, windows: bool) -> (&str, &str) {
+    let b = pattern.as_bytes();
+    let end = if windows && pattern.starts_with("//") {
+        pattern.match_indices('/').nth(3).map_or(pattern.len(), |(i, _)| i + 1)
+    } else if windows && b.len() > 1 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        if b.get(2) == Some(&b'/') {
+            3
+        } else {
+            2
+        }
+    } else {
+        usize::from(pattern.starts_with('/'))
+    };
+    pattern.split_at(end)
 }
 
 /// 이름 하나의 패턴 → 정규식
@@ -165,5 +183,27 @@ fn shown(p: &Path) -> String {
         s.replace('\\', "/")
     } else {
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roots() {
+        for (p, want) in [
+            ("a/*.bang", ("", "a/*.bang")),
+            ("/a/*", ("/", "a/*")),
+            ("C:/a/*", ("C:/", "a/*")),
+            ("c:a/*", ("c:", "a/*")),
+            ("//server/share/a/*", ("//server/share/", "a/*")),
+            ("//server/share", ("//server/share", "")),
+            ("가:/*", ("", "가:/*")),
+        ] {
+            assert_eq!(split_root(p, true), want, "{p}");
+        }
+        assert_eq!(split_root("C:/a", false), ("", "C:/a"));
+        assert_eq!(split_root("//a", false), ("/", "/a"));
     }
 }

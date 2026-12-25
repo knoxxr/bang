@@ -113,7 +113,12 @@ fn path_uri(path: &str) -> String {
         if i > 0 {
             out.push('/');
         }
-        percent(part, &mut out);
+        // 드라이브 문자(C:)의 `:`은 부호화하지 않는다 — 편집기가 같은 파일로 알아보게
+        if i == 0 && part.len() == 2 && part.ends_with(':') {
+            out.push_str(part);
+        } else {
+            percent(part, &mut out);
+        }
     }
     out
 }
@@ -402,9 +407,15 @@ impl Server {
         Some((p, source))
     }
 
+    /// 파일의 주소. 열려 있는 문서는 편집기가 쓰는 주소 그대로 (링크를 거친 경로로 연 파일이 둘로 보이지 않게)
+    fn uri_of(&self, path: &Path) -> String {
+        let open = self.docs.iter().find(|d| d.path == path);
+        open.map_or_else(|| path_uri(&path.to_string_lossy()), |d| d.uri.clone())
+    }
+
     fn location(&self, path: &Path, at: Span, chars: usize) -> Option<VmValue> {
         let (real, source) = self.file(path.to_str()?)?;
-        Some(obj([("uri", text(path_uri(real.to_str()?))), ("range", range(&source, at, chars))]))
+        Some(obj([("uri", text(self.uri_of(&real))), ("range", range(&source, at, chars))]))
     }
 
     // ── 보기 ──
@@ -575,10 +586,7 @@ impl Server {
         }
         let mut changes = OrderedMap::new();
         for (path, edits) in files {
-            // 열려 있는 문서는 편집기가 쓰는 주소 그대로
-            let uri = self.docs.iter().find(|d| d.path == path).map(|d| d.uri.clone());
-            let uri = uri.unwrap_or_else(|| path_uri(&path.to_string_lossy()));
-            changes.insert(uri.as_str(), list(edits));
+            changes.insert(self.uri_of(&path).as_str(), list(edits));
         }
         Ok(obj([("changes", VmValue::map(changes))]))
     }
@@ -860,4 +868,17 @@ fn importable(dir: &Path, this: &Path, typed: &str) -> Vec<VmValue> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uris() {
+        assert_eq!(path_uri("/a b/가.bang"), "file:///a%20b/%EA%B0%80.bang");
+        assert_eq!(path_uri(r"\\?\C:\Users\a b\x.bang"), "file:///C:/Users/a%20b/x.bang");
+        assert_eq!(uri_path("file:///c%3A/x/y.bang"), PathBuf::from("c:/x/y.bang"));
+        assert_eq!(uri_path("file:///none/a%20b.bang"), PathBuf::from("/none/a b.bang"));
+    }
 }

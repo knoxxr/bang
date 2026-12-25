@@ -946,4 +946,7 @@ Value는 Clone + Send를 만족해야 한다(스레드 이동 가능). 데이터
                보고됨, 서버를 못 띄우면 http.with_server가 멈춤, bang doc이 let의 설명을 빠뜨림.
              문서 검증: verify_wiki.py가 TUTORIAL·WHY도 실행하고 페이지를 나란히 돈다. 매뉴얼의 판 번호를 테스트가 확인한다.
              성능: 대기 명부·자식 목록 때문에 spawn·채널 왕복이 2~4% 느려짐(실측), 계산은 그대로.
-             확인하지 못한 것: VS Code 화면, macOS 서명, Windows의 bang build, 실제 Claude API.
+             Windows: MinGW로 빌드해 Wine에서 테스트 전체를 돌림(git이 필요한 3개 제외 통과), Linux에서 `--runtime`으로 만든 .exe도 실행됨.
+               이때 찾은 결함 — glob("C:/폴더/*")가 드라이브 기준 상대 경로를 돌려줌, 언어 서버가 드라이브의 `:`을 부호화해 열린 파일을
+               다른 파일로 봄, Windows에서만 나는 clippy 경고 2건.
+             확인하지 못한 것: 실제 Windows·macOS 컴퓨터(macOS는 컴파일 검사만), VS Code 화면, macOS 서명, 실제 Claude API.

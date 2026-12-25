@@ -189,10 +189,12 @@ pub(crate) fn b_temp_dir(_vm: &mut Vm, _args: Vec<VmValue>, span: Span) -> Resul
     let mut id = [0u8; 8];
     crate::digest::os_random(&mut id).map_err(fail)?;
     let dir = std::env::temp_dir().join(format!("bang-{:016x}", u64::from_le_bytes(id)));
-    let mut b = std::fs::DirBuilder::new();
+    // 다른 사용자가 읽지 못하게 (Windows의 임시 폴더는 처음부터 사용자마다 따로다)
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(&dir).map_err(fail)?;
+    let made = std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir);
+    #[cfg(not(unix))]
+    let made = std::fs::create_dir(&dir);
+    made.map_err(fail)?;
     Ok(VmValue::str(path_str(&dir)))
 }
 

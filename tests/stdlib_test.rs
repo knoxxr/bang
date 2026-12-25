@@ -1,7 +1,6 @@
 //! 표준 라이브러리 (Phase 70): 정규식·해시·부호화·시간·파일·프로세스·데이터베이스.
 
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 fn cli(name: &str, flags: &[&str], src: &str) -> (Option<i32>, String, String) {
     let path = std::env::temp_dir().join(format!("bang_std_{}_{name}.bang", std::process::id()));
@@ -276,13 +275,13 @@ try {
 } catch e { print(e) }
 print(len(proc_run(["sh", "-c", "yes | head -c 5000000"]).stdout))
 "#;
-    let t = Instant::now();
+    let t = std::time::Instant::now();
     ok(
         "proc",
         src,
         "[하나, 둘, 끝] {code: 3, stdout: nil, stderr: 경고\n}\nnil 5\n답 2\n답 4\n답 8\n답 16\n0\n그만\n5000000\n",
     );
-    assert!(t.elapsed() < Duration::from_secs(15));
+    assert!(t.elapsed() < std::time::Duration::from_secs(15));
 }
 
 #[cfg(feature = "sqlite")]
