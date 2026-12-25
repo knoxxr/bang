@@ -36,9 +36,15 @@ fn embedded(name: &str) -> Option<&'static str> {
     EMBEDDED.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
 }
 
+/// 실행 파일 안에 있는 모듈인가 (표준 모듈, 또는 bang build로 묶은 것).
+fn inside(path: &str) -> bool {
+    embedded(path).is_some() || crate::bundle::text(path).is_some()
+}
+
 /// 모듈의 소스 (에러가 난 줄을 보여 줄 때). 읽을 수 없으면 빈 문자열.
 pub fn source_of(path: &str) -> String {
-    embedded(path).map(String::from).or_else(|| std::fs::read_to_string(path).ok()).unwrap_or_default()
+    let inside = embedded(path).or_else(|| crate::bundle::text(path));
+    inside.map(String::from).or_else(|| std::fs::read_to_string(path).ok()).unwrap_or_default()
 }
 
 /// 한 작업이 import한 모듈들. 모듈을 실행하는 하위 VM과 함께 쓴다.
@@ -60,6 +66,8 @@ impl Vm {
         } else if spec.starts_with("std/") && !spec.ends_with(".bang") {
             let names: Vec<&str> = EMBEDDED.iter().map(|(n, _)| *n).collect();
             return Err(import_err(format!("표준 모듈이 없음: '{spec}' (가능: {})", names.join(", ")), span));
+        } else if let Some(p) = crate::bundle::active().and_then(|b| b.find(base.unwrap_or(""), spec)) {
+            p.to_string()
         } else {
             let found = resolve_module(spec, base).ok_or_else(|| {
                 import_err(format!("모듈을 찾을 수 없음: '{spec}' (bang_modules/ 또는 BANG_PATH 확인)"), span)
@@ -67,8 +75,8 @@ impl Vm {
             found.to_string_lossy().into_owned()
         };
         // 캐시 키: 정규화된 절대경로 (실패 시 해석된 경로)
-        let key =
-            std::fs::canonicalize(&path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.clone());
+        let real = if inside(&path) { None } else { std::fs::canonicalize(&path).ok() };
+        let key = real.map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
         let mut m = self.modules.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(v) = m.loaded.get(&key) {
             return Ok(v.clone());
@@ -105,7 +113,7 @@ impl Vm {
         fn first<E: std::fmt::Display>(e: &[E]) -> String {
             e.first().map(|x| x.to_string()).unwrap_or_default()
         }
-        let source = match embedded(path) {
+        let source = match embedded(path).or_else(|| crate::bundle::text(path)) {
             Some(s) => s.to_string(),
             None => std::fs::read_to_string(path).map_err(|e| import_err(format!("'{path}': {e}"), span))?,
         };

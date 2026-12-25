@@ -2,6 +2,7 @@
 
 pub mod ast;
 pub mod ast_walk;
+pub mod bundle;
 pub mod codegen;
 pub mod compiler;
 pub mod conn;

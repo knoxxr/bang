@@ -194,17 +194,22 @@ fn prefix(path: str, routes: map) {
     return out
 }
 
+// {이름...}으로 받은 경로. 폴더 밖이나 숨은 파일을 가리키면 404.
+fn safe_path(req: map) {
+    let rel = ""
+    for v in values(req.params) { rel = v }
+    for p in split(rel, "/") {
+        if p == ".." or starts_with(p, ".") or contains(p, "\\") or contains(p, "\0") {
+            throw error(404, "없는 파일")
+        }
+    }
+    return rel
+}
+
 // 디렉터리의 파일을 보내는 처리기. 경로는 {이름...}으로 받은 것을 쓴다.
 fn files(root: str, index: str = "index.html") {
     return fn(req) {
-        let rel = ""
-        for v in values(req.params) { rel = v }
-        for p in split(rel, "/") {
-            if p == ".." or starts_with(p, ".") or contains(p, "\\") or contains(p, "\0") {
-                throw error(404, "없는 파일")
-            }
-        }
-        let path = path_join(root, rel)
+        let path = path_join(root, safe_path(req))
         let info = file_info(path)
         if info != nil and info.type == "dir" {
             path = path_join(path, index)
@@ -212,6 +217,29 @@ fn files(root: str, index: str = "index.html") {
         }
         if info == nil or info.type != "file" { throw error(404, "없는 파일") }
         return {file: path}
+    }
+}
+
+let MEDIA_TYPES = {
+    html: "text/html; charset=utf-8", css: "text/css; charset=utf-8", js: "text/javascript; charset=utf-8",
+    mjs: "text/javascript; charset=utf-8", json: "application/json", txt: "text/plain; charset=utf-8",
+    md: "text/markdown; charset=utf-8", xml: "application/xml", svg: "image/svg+xml", png: "image/png",
+    jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", ico: "image/x-icon",
+    woff2: "font/woff2", woff: "font/woff", wasm: "application/wasm", pdf: "application/pdf"
+}
+
+// 프로그램에 딸린 파일(asset)을 보내는 처리기 — bang build로 만든 실행 파일 하나로 웹 앱을 배포할 때:
+// "GET /static/{path...}": http.assets(name => asset("public/" + name))
+fn assets(load: fn, index: str = "index.html") {
+    return fn(req) {
+        let rel = safe_path(req)
+        if rel == "" or ends_with(rel, "/") { rel += index }
+        let data = nil
+        try { data = load(rel) } catch _e { throw error(404, "없는 파일") }
+        let tag = "\"" + bytes_to_hex(hash("sha256", data))[:32] + "\""
+        if get(req.headers, "if-none-match") == tag { return {status: 304, headers: {ETag: tag}} }
+        let kind = get(MEDIA_TYPES, lower(path_ext(rel)), "application/octet-stream")
+        return {headers: {"Content-Type": kind, ETag: tag}, body: data}
     }
 }
 

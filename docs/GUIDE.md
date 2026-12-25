@@ -63,7 +63,7 @@ bang run     <파일.bang>          파일 실행 (기본: 바이트코드 VM)
 bang run     --dump-ast <파일>    AST 구조 출력 (디버그)
 bang compile -o <출력> <파일>     네이티브 바이너리 AOT 컴파일
 bang check   <파일>               문법·의미 오류 검사 (실행 없음)
-bang build   <파일>               바이트코드 통계 출력
+bang build   <파일>               단독 실행 파일 만들기 (SPEC 25장)
 bang repl                         대화형 셸(REPL) 시작
 bang parse   <파일>               AST 덤프
 bang tokenize <파일>              토큰 목록 출력 (디버그)

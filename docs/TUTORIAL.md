@@ -353,14 +353,21 @@ print(math.pi)
 **패키지**는 git으로 관리합니다(중앙 레지스트리 없음):
 
 ```bash
-bang add mathutils https://github.com/user/mathutils@v1.0.0
-bang install          # bang.toml 의 모든 의존성 설치
+bang add https://github.com/user/mathutils@v1.0.0
+bang install          # bang.lock 에 기록된 그대로 모두 받기
 ```
 
 설치된 패키지는 **바레 이름**으로 import합니다 (`bang_modules/` 에서 해석):
 
 ```
 let mathutils = import("mathutils")
+```
+
+다 만든 프로그램은 파일 하나로 나눠 줄 수 있습니다 — 받는 컴퓨터에 bang이 없어도 됩니다:
+
+```bash
+bang build -o myapp main.bang
+./myapp
 ```
 
 ---

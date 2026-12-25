@@ -168,7 +168,7 @@ print(results)
 ## 아직 Python이 나은 것
 
 - 문자열·맵을 많이 다루는 순차 코드의 속도 (CPython이 약 1.5배 빠름 — [벤치마크](https://github.com/knoxxr/bang/blob/main/bench/README.md))
-- 라이브러리 생태계 (bang은 내장 170개 + git 패키지)
+- 라이브러리 생태계 (bang은 내장 171개 + git 패키지)
 - 클래스, 데코레이터, 제너레이터, 컴프리헨션
 
 [한계와 FAQ](한계와-FAQ)도 함께 보세요.

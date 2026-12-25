@@ -1276,8 +1276,30 @@ fn make() {
 위쪽 `bang_modules/` 탐색 덕분에 `bang_modules/pkg/pkg.bang` 안의 `import("util")`이 프로젝트의
 `bang_modules/util/`을 찾는다(Node.js와 같은 방식).
 
-**매니페스트** (`bang.toml`): `bang add`/`bang install`은 `[dependencies]` 섹션만 읽고 쓴다. 다른 섹션(`bang new`가
-만드는 `[package]` 등)과 주석은 보존한다(Phase 62 — 이전에는 `bang add`가 파일을 `[dependencies]`만으로 다시 썼다).
+### 16.1 패키지 (Phase 23, Phase 73에서 다시 씀)
+
+중앙 레지스트리 없이 git 저장소를 의존성으로 쓴다. `bang.toml`의 `[dependencies]`는 원하는 것, `bang.lock`은 실제로 받은 커밋이다.
+둘 다 저장소에 커밋하면 어디서 설치해도 같은 코드를 받는다(`bang_modules/`는 커밋하지 않는다).
+
+```toml
+[dependencies]
+mathutils = "https://github.com/user/mathutils@v1.0.0"   # 주소@태그·브랜치·커밋 (없으면 기본 브랜치)
+```
+
+| 명령 | 하는 일 |
+|---|---|
+| `bang add [이름] 주소[@판]` | `bang.toml`에 적고 받는다. 이름을 빼면 주소의 마지막 부분(`bang-` 접두사는 뗀다). 받지 못하면 적지 않는다 |
+| `bang install` | `bang.lock`에 기록된 커밋을 받는다. 기록이 없거나 `bang.toml`이 바뀐 것만 새로 정해 기록한다 |
+| `bang install --locked` | 기록이 `bang.toml`과 조금이라도 다르거나 받은 폴더가 고쳐져 있으면 에러 (CI용) |
+| `bang update [이름…]` | 지금의 최신 커밋으로 바꾸고 기록한다. 판(`@v1`)은 그대로 — 바꾸려면 `bang.toml`을 고치거나 `bang add` |
+| `bang remove 이름` | 빼고, 이제 아무도 쓰지 않는 폴더를 지운다 |
+
+- 패키지의 `bang.toml`에 적힌 의존성도 함께 받아 모두 프로젝트의 `bang_modules/` 바로 아래에 둔다. 두 패키지가 같은 이름을 서로 다르게
+  적었으면 에러이고, 프로젝트의 `bang.toml`에 직접 적은 것이 이긴다.
+- 고친 파일이나 직접 만든 커밋이 있는 폴더는 덮어쓰거나 지우지 않는다. git으로 받은 것이 아닌 폴더는 그대로 쓴다.
+- 받을 때 패키지의 코드를 실행하지 않는다(설치 스크립트가 없다). 이름·판·주소는 폴더를 벗어나거나 git의 옵션이 될 수 없는 것만 받고,
+  원격 패키지가 `file://`이나 이 컴퓨터의 경로를 의존성으로 가리키면 에러다.
+- 다른 섹션과 주석은 그대로 둔다. `[dependencies]`에서 읽을 수 없는 줄은 줄 번호와 함께 에러다(이전: 조용히 무시).
 
 ## 17. 권한 모드 (Phase 64)
 
@@ -1496,6 +1518,7 @@ http_serve("127.0.0.1:8080", handle, {on_listen: addr => print("http://" + addr)
 | `body(req[, 타입])` | JSON 본문을 읽고 타입을 확인한다. 잘못되면 400 |
 | `cookies(req)` `cookie(이름, 값[, max_age, …])` | 쿠키 읽기 / `Set-Cookie` 값 (기본 `HttpOnly; Secure; SameSite=Lax`) |
 | `files(디렉터리)` | 파일을 보내는 처리기. `..`와 숨은 파일은 404 |
+| `assets(이름 => asset("폴더/" + 이름))` | 프로그램에 딸린 파일을 보내는 처리기 — `bang build`로 만든 실행 파일 안에서도 돈다(25장) |
 | `escape(값)` | HTML에 넣을 글을 안전하게 |
 | `logged(처리기)` `cors(처리기[, origin])` `with_headers(응답, 헤더)` | 감싸는 함수(미들웨어)는 처리기를 받아 처리기를 돌려주는 함수일 뿐이다 |
 | `with_server(처리기, fn(base))` | 빈 포트에 띄워 시험하고 멈춘다 |
@@ -1598,3 +1621,30 @@ print(a.city)
   원래 가던 곳으로 내보내고 에러를 던진다.
 - `is_main()`: 이 파일이 직접 실행됐으면 `true`, `import`됐으면 `false`. 한 파일을 명령줄 도구이자 모듈로 쓸 때 쓴다:
   `if is_main() { cli.run(...) }`.
+
+## 25. 단독 실행 파일 (Phase 73)
+
+`bang build [권한·한도] [-o 출력] [--include 경로]… [--runtime bang실행파일] [파일]`은 프로그램을 **bang이 없는 컴퓨터에서도 도는 파일
+하나**로 만든다. 파일을 적지 않으면 `main.bang`, 이름을 정하지 않으면 `[package]`의 `name`(없으면 파일 이름)이다.
+
+- 만드는 방법: bang 실행 파일의 사본 끝에 소스와 딸린 파일을 붙인다. 컴파일러가 필요 없고, 실행 엔진이 같으므로 의미가 `bang run`과 같다.
+  (`bang compile`은 다르다 — 언어의 일부만 C로 옮기는 실험적 기능이다.)
+- `import("글자")`로 적힌 모듈을 모두 따라가 넣는다. 만들 때 전부 검사하므로 없는 모듈·타입 오류는 만들 때 드러난다. 이름을 실행 중에 정하는
+  import는 경고하고, 쓰일 파일은 `--include`로 넣는다.
+- 권한·한도 플래그(`--allow-net=…`, `--sandbox`, `--max-memory=…`)는 실행 파일에 새겨진다. 쓰는 사람이 준 인자는 모두 프로그램의
+  것(`args()`)이라 바꿀 수 없다 — 단, 파일 자체를 고칠 수 있는 사람을 막는 장치는 아니다.
+- 만든 컴퓨터의 폴더 이름은 들어가지 않는다. 에러의 파일 이름은 프로젝트 폴더 기준이다. **소스는 그대로 들어가므로 비밀을 적어 두면 안 된다.**
+- `--runtime`에 다른 운영체제용 bang(같은 버전)을 주면 그 운영체제의 실행 파일이 나온다.
+- 한계: 크기는 bang 자신의 크기 + 소스다. macOS에서는 실행 파일에 내용을 붙이면 서명이 맞지 않게 되므로 받는 쪽에 따라 다시 서명해야 할 수
+  있다(`codesign`) — 서명·공증 과정은 확인하지 못했다.
+
+### 25.1 `asset(경로)` — 딸린 파일
+
+`asset(경로)`는 프로그램에 딸린 파일을 `bytes`로 읽는다. 경로는 **부른 파일이 있는 폴더** 기준의 상대 경로다(절대 경로는 `argument` 에러).
+`bang run`에서는 디스크에서, 단독 실행 파일에서는 그 안에서 읽는다.
+
+- `asset("a.txt")`는 그 파일을, `asset("public/" + 이름)`·`asset(f"public/{이름}")`은 그 폴더 전체를 `bang build`가 넣는다. 그 밖의 모양은
+  경고하고 `--include`를 기다린다.
+- 글자로 적은 파일이 없으면 `bang build`가 에러를 낸다. 실행 중에 없으면 `io` 에러.
+- 권한 모드에서 디스크의 파일을 읽을 때는 `--allow-read`가 필요하고, 실행 파일 안의 것은 필요 없다.
+- 웹 앱을 파일 하나로: `"GET /{path...}": http.assets(name => asset("public/" + name))` (종류는 확장자로, `ETag`로 다시 받기를 줄인다).

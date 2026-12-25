@@ -180,6 +180,7 @@ const GOLDEN: &[(usize, &str, u8, u8)] = &[
     (167, "http_serve", 2, 3),
     (168, "capture", 1, 1),
     (169, "is_main", 0, 0),
+    (170, "asset", 1, 1),
 ];
 
 #[test]

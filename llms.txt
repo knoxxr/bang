@@ -151,12 +151,12 @@ cancel(f)                                   // Future 취소 (is_done(f)로 확�
 - 취소·시한은 안에서 catch로 잡히지 않는다(finally는 실행됨). `timeout(...)`을 부른 쪽에서 잡는다.
 - `print`만 Future를 깊게 해소해 표시한다.
 
-## 내장 함수 (170개)
+## 내장 함수 (171개)
 
 기본: `print(...)` `str(x)` `int(x[, 진법])` `float(x)` `bool(x)` `len(x)` `type(x)`
 `assert(cond[,msg])` `assert_eq(actual, expected)` `exit([code])` `input()`→str, EOF면 nil `print_err(...)` `args()`→[스크립트, 인자...] `range([s,]e[,step])`
 
-타입: `schema(T)`→JSON Schema 맵 `validate(T, v)`→v 또는 type 에러 `fn_info(f)`→{name, doc, params, returns} `is_main()`→직접 실행된 파일이면 true `capture(f)`→{value, output}(print한 것을 모음)
+타입: `schema(T)`→JSON Schema 맵 `validate(T, v)`→v 또는 type 에러 `fn_info(f)`→{name, doc, params, returns} `is_main()`→직접 실행된 파일이면 true `capture(f)`→{value, output}(print한 것을 모음) `asset(path)`→bytes(프로그램에 딸린 파일 — 이 .bang 파일 기준 경로, bang build가 실행 파일에 넣는다)
 
 리스트/이터러블: `push(l,x)`→새 list `pop(l)` `sort(l)` `sort_by(l,keyfn)` `reverse(l)`
 `map(l,f)` `filter(l,f)` `reduce(l,f,init)` `any(l,f)` `all(l,f)` `flat(l)` `enumerate(l[, 시작])`
@@ -225,7 +225,7 @@ CSV: `csv_parse(text)`→[[str]] `csv_stringify(rows)`→text
 
 ## 표준 모듈 (실행 파일에 들어 있음)
 
-- `let http = import("std/http")`: `http.router({"GET /users/{id}": fn(req) {...}, "POST /users": create, "GET /static/{path...}": http.files("public")})`→처리기,
+- `let http = import("std/http")`: `http.router({"GET /users/{id}": fn(req) {...}, "POST /users": create, "GET /static/{path...}": http.files("public")})`→처리기(실행 파일에 넣을 때는 `http.assets(name => asset("public/" + name))`),
   `req.params.id`, `http.json(v[, status])` `http.html(s)` `http.redirect(url)` `http.sse(fn(emit) { emit({n: 1}) })` `http.body(req, Type)`(JSON 본문 검사, 틀리면 400)
   `throw http.error(404, "메시지")` `http.cookies(req)` `http.cookie(name, value)` `http.logged(h)` `http.cors(h)` `http.escape(s)`
   `http.with_server(handler, fn(base) { http_get(base + "/") })`(시험용) `http.retry(() => http_get(url))`
@@ -293,10 +293,12 @@ http_serve("0.0.0.0:8080", http.logged(app))
 ```
 bang script.bang       # 실행 (run 생략 가능)
 bang                   # REPL (VM 기반 — 전 기능 동작)
-bang check script.bang # 정적 검사 (타입·해석)
+bang check [경로...]   # 정적 검사 (타입·해석). 폴더를 주거나 비우면 모든 .bang
 bang check --json x.bang  # 진단을 JSON Lines로(stdout): severity·stage·kind·message·file·line·col·hint — 에이전트가 고칠 때
 bang run --json x.bang    # 실행 중 진단도 JSON으로(stderr). 오류의 hint는 Python/JS 습관을 bang 문법으로 안내
-bang new myproj        # 새 프로젝트 스캐폴딩
+bang new myproj        # 새 프로젝트 (main.bang, main_test.bang, bang.toml)
+bang add https://github.com/u/util@v1   # git 의존성 → import("util"). bang install [--locked] / bang update / bang remove util. bang.lock도 커밋
+bang build [--allow-* 등] [-o app] main.bang   # bang 없이 도는 실행 파일 하나 (모듈·asset() 포함, 권한이 새겨짐)
 bang test              # *_test.bang / test_*.bang 의 test_* 함수 실행 (assert_eq로 검증)
 bang fmt               # 들여쓰기 정규화 (--check: CI용)
 bang --sandbox x.bang  # 권한 모드: 파일·네트워크·프로세스·환경 변수 전부 거부 (permission 에러)

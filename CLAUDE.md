@@ -92,7 +92,8 @@ src/
                 이벤트 루프). bang 값과 잇는 곳은 stdlib/net.rs·stdlib/serve.rs
   signals       종료 신호 → 프로그램 취소 (Phase 71). 두 번째 신호는 즉시 종료
   std/*.bang    실행 파일에 들어가는 표준 모듈 (Phase 71~72): std/http·std/cli·std/log·std/tool·std/claude·std/mcp. 등록은 module.rs EMBEDDED. bang fmt로 정리해 둘 것
-  pkg/          bang.toml 매니페스트 파서 (Phase 23, bang add/install)
+  pkg/          의존성 (Phase 73) — mod.rs(bang.toml·bang.lock 읽기·쓰기), install.rs(git으로 받기: add·install·update·remove)
+  bundle        단독 실행 파일 (Phase 73, src/bundle.rs) — bang build가 실행 파일 끝에 소스·asset·권한을 붙이고, 시작할 때 자기 끝을 확인한다
   conn          끊을 수 있는 소켓 I/O (Phase 69) — 논블로킹 소켓 + 취소로 깨울 수 있는 대기. 새 네트워크 코드는 이것을 쓴다
   limits        실행 한도 (Phase 69) — --max-time/--max-memory, 할당량을 세는 전역 할당기
   reactor/      논블로킹 I/O 리액터 (Phase 34, polling 기반; serve_event가 사용)
@@ -898,3 +899,12 @@ Value는 Clone + Send를 만족해야 한다(스레드 이동 가능). 데이터
              확인: 공식 MCP SDK(TypeScript v1·v2)의 클라이언트·서버와 stdio·HTTP, 새 방식·이전 방식으로 직접 붙여 봄(저장소 테스트에는 없음).
                Claude API는 가짜 서버로만 시험했다 — 실제 호출은 비용이 들어 사용자 승인 후.
              회귀: tests/ai_test.rs +16. 문서: SPEC 24장 신설, 위키 "AI 도구와 에이전트", 예제 agent.bang.
+✅ Phase 73 — 배포: 단독 실행 파일과 의존성 잠금 — v0.58.0  [동작 바뀜]
+             bang build를 새로 정함(이전: 컴파일 통계 출력): bang 실행 파일의 사본 + 소스·모듈·asset·권한·한도 = bang 없이 도는 파일 하나.
+               --runtime으로 다른 운영체제용(같은 버전인지 표시로 확인), --include, 가상 경로(만든 컴퓨터의 폴더 이름이 들어가지 않음).
+             빌트인 170 asset(path)(부른 파일 기준, 묶음이면 안에서 읽음), std/http의 assets 처리기.
+             의존성 다시 씀: bang.lock(커밋 기록), install --locked, update, remove, add에서 이름 생략, 의존성의 의존성, 고친 폴더 보호,
+               이름·판·주소 검사(git 옵션·ext:: 주입 차단). bang.toml의 읽을 수 없는 줄은 에러(이전: 무시).
+             bang check가 폴더·여러 파일을 받음. bang new가 테스트 파일도 만듦.
+             회귀: tests/deploy_test.rs +7(로컬 git 저장소), bundle·pkg 단위. macOS 서명·Windows 교차 빌드는 확인하지 못함.
+             문서: SPEC 16.1·25장 신설, 위키 도구·모듈과 패키지.

@@ -239,6 +239,7 @@ pub static BUILTINS: &[Builtin] = &[
     b("http_serve", 2, 3, serve::b_http_serve), // 167
     b("capture", 1, 1, core::b_capture), // 168
     b("is_main", 0, 0, core::b_is_main), // 169
+    b("asset", 1, 1, core::b_asset), // 170
 ];
 
 /// 이름 → 번호.

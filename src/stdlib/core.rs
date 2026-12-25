@@ -226,6 +226,35 @@ pub(crate) fn b_capture(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<V
     }
 }
 
+/// 170: asset(path) → bytes. 프로그램에 딸린 파일을 읽는다 — 부른 파일이 있는 폴더 기준. bang build는 이 파일을 실행 파일에 넣는다.
+pub(crate) fn b_asset(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
+    let name = str_arg("asset", &args[0], span)?;
+    if !crate::bundle::is_relative(name) {
+        let msg = format!("asset(): 프로그램 폴더 기준의 상대 경로여야 함: '{name}'");
+        return Err(RuntimeError::new(msg, span).with_kind(kind::ARGUMENT));
+    }
+    let dir = vm.frames.last().and_then(|f| f.closure.func.src_dir.clone());
+    let dir = dir.as_deref().unwrap_or("");
+    let io = |m: String| RuntimeError::new(m, span).with_kind(kind::IO);
+    let data = match crate::bundle::active() {
+        Some(b) => {
+            let found = b.find(dir, name).and_then(|p| b.files.get(p));
+            found
+                .ok_or_else(|| {
+                    io(format!("asset('{name}'): 실행 파일에 들어 있지 않음 (bang build --include로 넣을 수 있음)"))
+                })?
+                .clone()
+        }
+        None => {
+            let path = std::path::Path::new(dir).join(name);
+            crate::permissions::may_read("asset", &path)
+                .map_err(|m| RuntimeError::new(m, span).with_kind(kind::PERMISSION))?;
+            std::fs::read(&path).map_err(|e| io(format!("asset('{name}'): {e}")))?
+        }
+    };
+    Ok(VmValue::Bytes(std::sync::Arc::new(data)))
+}
+
 /// 169: is_main() → 이 파일이 직접 실행된 프로그램인가 (import된 모듈이면 false)
 pub(crate) fn b_is_main(vm: &mut Vm, _args: Vec<VmValue>, _span: Span) -> Result<VmValue, RuntimeError> {
     Ok(VmValue::Bool(vm.in_main_file()))

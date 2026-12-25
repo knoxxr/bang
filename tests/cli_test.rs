@@ -110,6 +110,10 @@ fn test_bang_new_scaffold() {
     assert!(run.status.success(), "생성된 main.bang 실행 실패: {}", String::from_utf8_lossy(&run.stderr));
     assert!(stdout.contains("bang"), "인사말 출력 기대: {stdout}");
     assert!(stdout.contains("[2, 4, 6, 8]"), "parallel_map 출력 기대: {stdout}");
+    // 함께 만든 테스트도 통과한다 (main의 출력 없이)
+    let test = Command::new(BANG).arg("test").current_dir(&dir).output().expect("실행 실패");
+    let stdout = String::from_utf8_lossy(&test.stdout);
+    assert!(test.status.success() && !stdout.contains("[2, 4"), "{stdout}{}", String::from_utf8_lossy(&test.stderr));
 
     // 이미 존재하면 에러
     let dup = Command::new(BANG).arg("new").arg(&dir).output().expect("실행 실패");

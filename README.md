@@ -119,8 +119,9 @@ bang                      REPL 진입
 bang run     [--dump-ast] <파일|->   실행 (바이트코드 VM — 유일한 실행 엔진)
 bang compile -o <출력> <파일>   [실험적] AOT 컴파일 (C 트랜스파일 + cc/clang/gcc -O2)
                           정수·문자열·함수만 지원. 미지원 기능은 컴파일 에러
-bang check   [--json] <파일>  오류 검사 + 정적 타입 검사 (실행 없음, --json: 기계가 읽는 진단)
-bang build   <파일>       컴파일 검증 + 통계
+bang check   [--json] [경로...]  오류 검사 + 정적 타입 검사 (실행 없음, --json: 기계가 읽는 진단)
+bang build   [권한·한도] [-o 출력] [--include 경로] [파일]   bang 없이 도는 단독 실행 파일 만들기
+bang add/install/update/remove   git 의존성 (bang.toml·bang.lock)
 bang parse   <파일>       AST 출력
 bang tokenize <파일>      토큰 출력 (디버그)
 bang test   [경로...]     테스트 실행 (*_test.bang / test_*.bang 의 test_* 함수, 실패 시 exit 1)
@@ -295,7 +296,7 @@ print(math.area(2))      // 12.56636
 ```
 
 - 모듈 함수는 **자기 모듈의 전역**(형제 함수·상수)을 그대로 참조한다.
-- import 경로는 실행 디렉토리 기준 상대경로다.
+- import 경로는 **import를 쓴 파일** 기준 상대경로다.
 - 모듈은 **한 번만 실행**되고 캐시된다(싱글톤). 같은 파일을 여러 번 import해도
   최상위 코드는 한 번만 실행되며, 모든 import가 같은 모듈 인스턴스를 공유한다.
 - 실험적 AOT 컴파일(`bang compile`)에서는 import를 지원하지 않는다(컴파일 에러).
@@ -305,18 +306,14 @@ print(math.area(2))      // 12.56636
 중앙 레지스트리 없이 **git 기반**으로 패키지를 관리한다.
 
 ```bash
-# 의존성 추가 (git clone → bang_modules/, bang.toml 기록)
-bang add mathutils https://github.com/user/mathutils@v1.0.0
-
-# bang.toml의 모든 의존성 설치 (협업자가 클론 후)
-bang install
+bang add https://github.com/user/mathutils@v1.0.0   # bang.toml에 적고 받는다 (이름: mathutils)
+bang install                                        # bang.lock에 기록된 커밋 그대로 받기 (협업자·CI는 --locked)
+bang update                                         # 최신 커밋으로 올리고 bang.lock 갱신
+bang remove mathutils
 ```
 
-`bang.toml`:
-```toml
-[dependencies]
-mathutils = "https://github.com/user/mathutils@v1.0.0"
-```
+`bang.toml`(원하는 판)과 `bang.lock`(실제 커밋)을 함께 커밋하면 어디서나 같은 코드를 받는다. 받을 때 패키지의 코드를
+실행하지 않는다.
 
 설치된 패키지는 **바레 이름**으로 import한다 — import를 쓴 파일의 디렉터리를 기준으로
 `<name>.bang` → `bang_modules/<name>/<name>.bang` (또는 `main.bang`/`lib.bang`, 상위 디렉터리로 올라가며) →
@@ -327,6 +324,16 @@ let math = import("mathutils")   // bang_modules/mathutils/ 에서 해석
 print(math.square(5))
 ```
 (경로/`.bang` 확장자가 있으면 기존처럼 파일 경로로 직접 import.)
+
+### 파일 하나로 배포
+
+```bash
+bang build --allow-net=api.example.com -o myapp main.bang
+./myapp          # bang이 없는 컴퓨터에서도 돈다
+```
+
+모듈과 `asset("public/index.html")`로 읽는 파일이 실행 파일에 들어가고, 권한과 한도도 새겨진다. `--runtime`에 다른
+운영체제용 bang을 주면 그쪽 실행 파일이 나온다 (SPEC 25장).
 
 ## 에러 처리 (try / catch / throw)
 
