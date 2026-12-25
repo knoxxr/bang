@@ -18,13 +18,11 @@ fn type_arg<'a>(name: &str, v: &'a VmValue, span: Span) -> Result<&'a Arc<TypeDe
 
 /// 135: schema(T) — 타입의 JSON Schema (맵)
 pub(crate) fn b_schema(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("schema", &args, 1, span)?;
     Ok(Type::Named(type_arg("schema", &args[0], span)?.clone()).schema())
 }
 
 /// 136: validate(T, v) — 맞으면 v 그대로, 아니면 어디가 왜 틀렸는지 담은 type 에러
 pub(crate) fn b_validate(_vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("validate", &args, 2, span)?;
     let def = type_arg("validate", &args[0], span)?.clone();
     let t = Type::Named(def.clone());
     let v = deep_resolve(args.remove(1), span)?;
@@ -36,7 +34,6 @@ pub(crate) fn b_validate(_vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Re
 
 /// 137: fn_info(f) — 함수의 이름·설명·매개변수 스키마. LLM 도구 정의에 그대로 쓸 수 있다.
 pub(crate) fn b_fn_info(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("fn_info", &args, 1, span)?;
     let VmValue::Closure(c) = &args[0] else {
         return Err(RuntimeError::new(format!("fn_info(): bang 함수 필요, {} 발견", args[0].type_name()), span)
             .with_kind(kind::ARGUMENT));

@@ -18,6 +18,8 @@ struct State {
     /// 끝난 시점의 사본. 결과에 클로저(상태)가 있을 때만 만든다 — 다른 작업은 주인이 고치고 있을지도 모르는
     /// 살아 있는 결과 대신 아무도 건드리지 않는 이 사본에서 복사해 간다.
     pristine: Option<TaskResult>,
+    /// 스코프가 끝나기를 기다리는 동안의 형제들
+    group: Option<Arc<Group>>,
 }
 
 pub struct VmFuture {
@@ -39,12 +41,33 @@ impl Poke for VmFuture {
     }
 }
 
-/// 기다리는 스레드가 일을 직접 실행하는 동안의 취소 전달.
-struct CancelInline(Arc<TaskCtl>);
+/// 같은 스코프에서 함께 기다리는 작업들. 하나가 실패하면 나머지를 취소한다.
+pub(crate) struct Group {
+    ctls: Vec<Arc<TaskCtl>>,
+}
 
-impl Poke for CancelInline {
-    fn poke(&self) {
-        self.0.cancel();
+impl Group {
+    fn cancel(&self) {
+        self.ctls.iter().for_each(|c| c.cancel());
+    }
+
+    /// 지금부터 이 작업들을 묶는다. 이미 실패한 것이 있으면 나머지를 바로 취소한다.
+    pub(crate) fn watch(tasks: &[(usize, Arc<VmFuture>)]) {
+        if tasks.len() < 2 {
+            return;
+        }
+        let group = Arc::new(Group { ctls: tasks.iter().map(|(_, t)| t.ctl.clone()).collect() });
+        for (_, t) in tasks {
+            let mut g = t.lock();
+            let failed = matches!(&g.result, Some(Err(_))) && !t.observed.load(Ordering::SeqCst);
+            if g.result.is_none() {
+                g.group = Some(group.clone());
+            }
+            drop(g);
+            if failed {
+                group.cancel();
+            }
+        }
     }
 }
 
@@ -123,23 +146,41 @@ impl VmFuture {
             && self.source.is_none()
     }
 
-    pub fn complete(&self, r: TaskResult) {
+    /// 취소한다. 결과를 버린 것으로 치므로 스코프가 취소 에러를 다시 던지지 않는다.
+    pub fn cancel(&self) {
+        self.mark_observed();
+        self.ctl.cancel();
+    }
+
+    pub fn complete(&self, mut r: TaskResult) {
+        if let Err(e) = &mut r {
+            // 취소·시한은 그 작업 안에서만 잡을 수 없다. 결과를 받는 쪽에게는 보통 에러다.
+            e.fatal = false;
+        }
         let stateful = match &r {
             Ok(v) => contains_closure(v),
             Err(e) => e.thrown.as_deref().is_some_and(contains_closure),
         };
         let pristine = stateful.then(|| isolate_result(&r));
         let mut g = self.lock();
+        let group = if r.is_err() { g.group.take() } else { None };
         g.result = Some(r);
         g.pristine = pristine;
         drop(g);
         self.ready.notify_all();
+        if let Some(group) = group {
+            if !self.observed.load(Ordering::SeqCst) {
+                group.cancel();
+            }
+        }
     }
 
     /// 값으로 꺼내기 (자동 대기·wait). 에러를 받으면 "받아 봤음"으로 표시한다.
     pub fn resolve(self: &Arc<Self>) -> TaskResult {
         let r = self.wait_result()?;
         if r.is_err() {
+            // 이 작업이 멈추면서 자식까지 취소된 것이면, 자식의 에러가 아니라 이 작업이 멈춘 까닭을 알린다
+            task::check_cancel()?;
             self.mark_observed();
         }
         r
@@ -206,7 +247,7 @@ impl VmFuture {
         if !crate::stack::is_low() {
             if let Some(job) = self.take_job() {
                 // 실행하는 동안 이 작업이 취소되면 맡은 일도 취소한다
-                let _w = task::on_cancel(Arc::new(CancelInline(self.ctl.clone())));
+                let _w = task::forward_cancel(&self.ctl);
                 self.run(job);
                 return Ok(());
             }

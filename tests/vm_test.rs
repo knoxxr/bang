@@ -1334,9 +1334,10 @@ fn test_vm_unhandled_child_error_fails_program() {
 
 #[test]
 fn test_vm_parallel_joins_all_before_error_and_scopes_survive_throw() {
-    // parallel: 첫 에러 뒤에도 나머지 작업을 끝까지 기다린다. try 안 parallel에서 throw해도 스코프가 정리된다.
-    let src = "fn bad() { return 1 / 0 }\nfn slow() {\n sleep(100)\n print(\"느린 작업 끝\")\n}\ntry {\n parallel {\n  spawn bad()\n  spawn slow()\n }\n} catch e { print(\"잡음\") }\ntry {\n parallel {\n  spawn sleep(10)\n  throw \"x\"\n }\n} catch e { print(\"잡음\", e) }\nparallel { spawn sleep(10) }\nprint(\"스코프 정상\")";
-    assert_eq!(run_vm(src), vec!["느린 작업 끝", "잡음", "잡음 x", "스코프 정상"]);
+    // parallel: 하나가 실패하면 나머지를 취소하고, 정리까지 끝난 뒤 에러를 던진다 (Phase 69).
+    // try 안 parallel에서 throw해도 스코프가 정리된다.
+    let src = "fn bad() { return 1 / 0 }\nfn slow() {\n try { sleep(60000) } finally {\n sleep(50)\n print(\"느린 작업 정리\")\n }\n}\ntry {\n parallel {\n  spawn bad()\n  spawn slow()\n }\n} catch e { print(\"잡음\") }\ntry {\n parallel {\n  spawn sleep(10)\n  throw \"x\"\n }\n} catch e { print(\"잡음\", e) }\nparallel { spawn sleep(10) }\nprint(\"스코프 정상\")";
+    assert_eq!(run_vm(src), vec!["느린 작업 정리", "잡음", "잡음 x", "스코프 정상"]);
 }
 
 #[test]

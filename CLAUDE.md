@@ -86,6 +86,8 @@ src/
   typeck        정적 타입 검사 (Phase 25, Phase 68에서 다시 씀). bang check 통합, 확실한 잘못만 보고
   regex/        자체 정규식 엔진 (Phase 21~22, 백트래킹 VM + 캡처)
   pkg/          bang.toml 매니페스트 파서 (Phase 23, bang add/install)
+  conn          끊을 수 있는 소켓 I/O (Phase 69) — 논블로킹 소켓 + 취소로 깨울 수 있는 대기. 새 네트워크 코드는 이것을 쓴다
+  limits        실행 한도 (Phase 69) — --max-time/--max-memory, 할당량을 세는 전역 할당기
   reactor/      논블로킹 I/O 리액터 (Phase 34, polling 기반; serve_event가 사용)
   diagnostics   진단 출력 (Phase 65, src/diagnostics.rs) — 사람용·JSON Lines·다른 언어 습관 힌트. CLI 오류 출력은 main.rs emit() 경유.
   permissions   권한 모드 (Phase 64, src/permissions.rs) — --sandbox/--allow-*. Vm::call_builtin 한 곳에서 검사.
@@ -105,10 +107,11 @@ wiki/           GitHub Wiki 사용자 매뉴얼 원본(한국어 14페이지). �
      pub(crate) fn b_<이름>(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError>
      사용자 콜백은 vm.call_value(&f, [인자], span)으로 부르고 이름을 mod.rs takes_callback에 넣는다.
      오래 기다릴 수 있으면 may_block에도 넣는다(취소·대기 지점은 task::waiting_on/check_cancel).
-     인자 검사는 req_args/str_arg/int_of/list_arg/list_ref/bytes_arg/data_arg. 실패는 RuntimeError(catch 가능),
+     인자 검사는 str_arg/int_of/list_arg/list_ref/bytes_arg/data_arg. 실패는 RuntimeError(catch 가능),
      unwrap/panic 금지. 쓰지 않는 매개변수는 _ 접두사.
-  2. BUILTINS **끝에만** 한 행 추가: Builtin { name, arity(None=가변), func }, // 번호
-     기존 행의 순서·이름·인자 수는 절대 바꾸지 않는다.
+  2. BUILTINS **끝에만** 한 행 추가: b("이름", 최소 인자 수, 최대 인자 수(MANY=무제한), 구현), // 번호
+     인자 수는 resolver와 Vm::call_builtin이 검사한다 — 구현 함수는 개수를 다시 보지 않는다.
+     기존 행의 순서·이름은 절대 바꾸지 않는다. 인자 수는 넓힐 수만 있다(선택 인자 추가 — 쓰던 호출이 그대로 된다).
   3. tests/builtin_table_test.rs GOLDEN 끝에 같은 행 추가 (기존 행 수정 = 계약 위반).
   4. 결정적 동작이면 tests/fixtures/builtins_snapshot.bang에 호출 추가 + .expected 갱신.
   5. 문서: SPEC 해당 장, llms.txt(개수 포함), README 표, TUTORIAL(필요 시),
@@ -843,3 +846,15 @@ Value는 Clone + Send를 만족해야 한다(스레드 이동 가능). 데이터
              ExprKind::Function(Box<Function>)로 분리 — 파서 재귀 프레임이 커져 깊은 중첩에서 스택이 넘치던 것 방지.
              AOT는 새 문법을 모두 명확한 에러로 거절. fmt는 `.`·`?.`·`|`로 시작하는 줄을 한 단계 들여쓴다.
              회귀: tests/language_test.rs +16, fmt +1, 스냅샷 +3줄. 문서: SPEC 2·3·4·5·8·9장, llms.txt(138개), 위키, 헌법 수용 기록.
+✅ Phase 69 — 동시성 제어: 시간 제한·취소·한도 — v0.54.0  [동작 바뀜]
+             빌트인 138~141: timeout(ms, f)(같은 작업 안에서 부름 — 변수 공유), cancel(future), is_done(future), race(fns).
+             src/task.rs: TaskCtl에 멈춘 까닭(kind·메시지), 타이머 스레드(after), run_blocking(끊을 수 없는 일 맡기기), forward_cancel.
+             src/conn.rs: 소켓을 모두 논블로킹으로 바꾸고 취소로 깨울 수 있는 대기를 둠 → timeout·cancel이 소켓·HTTP·proc_run까지 끊는다.
+               끊은 뒤에도 연결은 쓸 수 있고, 한 연결에서 읽기와 쓰기를 동시에 할 수 있다(이전에는 잠금 하나를 나눠 썼다).
+             (동작 변경) 한 작업이 실패하면 같은 스코프의 형제를 취소(이전: 끝까지 기다림), 본문에서 예외가 나도 자식 취소.
+               parallel_map은 실패한 원소의 뒤만 취소 — 언제나 순서상 첫 에러. 대기 시간 초과는 io가 아니라 timeout 종류.
+             인자 수를 (최소, 최대) 범위로(BUILTINS·resolver·Vm::call_builtin 한 곳에서 검사, req_args 제거).
+               넓힌 것: parallel_map(동시 수) http_get(headers, options) proc_run(stdin·cwd·env) json_stringify(들여쓰기)
+               round(자릿수) int(진법) get·split·slice·enumerate의 선택 인자.
+             한도: --max-time, --max-memory (src/limits.rs, run·test). 넘으면 limit 에러로 취소 → 2초 안에 안 끝나면 강제 종료.
+             에러 종류 timeout·cancelled 추가. 회귀: tests/concurrency_test.rs +12, conn 단위 +4, limits·task 단위 +2.

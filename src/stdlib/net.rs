@@ -1,28 +1,41 @@
 //! 빌트인: 네트워킹 (TCP·이벤트 서버·HTTP)
 
 use super::prelude::*;
+use crate::conn::{Conn, ConnIo};
 use crate::isolate::isolate_closure;
+use std::time::Duration;
 
-fn lock_conn(c: &Mutex<std::net::TcpStream>) -> std::sync::MutexGuard<'_, std::net::TcpStream> {
-    c.lock().unwrap_or_else(|p| p.into_inner())
+/// 소켓 작업의 에러. 작업이 취소돼서 멈춘 것이면 취소를, 시한이 지난 것이면 timeout을 알린다.
+fn io_err(what: &str, e: std::io::Error, span: Span) -> RuntimeError {
+    if let Err(c) = crate::task::check_cancel() {
+        return c;
+    }
+    if e.kind() == std::io::ErrorKind::TimedOut {
+        return RuntimeError::new(format!("{what}: 대기 시간 초과"), span).with_kind(kind::TIMEOUT);
+    }
+    RuntimeError::new(format!("{what}: {e}"), span)
+}
+
+fn conn_arg<'a>(name: &str, v: &'a VmValue, span: Span) -> Result<&'a Arc<Conn>, RuntimeError> {
+    match v {
+        VmValue::TcpConn(c) => Ok(c),
+        other => Err(RuntimeError::new(format!("{name}: TcpConn 필요, {} 발견", other.type_name()), span)),
+    }
 }
 
 /// 96: tcp_listen(addr) → TcpListener  (예: "127.0.0.1:8080")
 pub(crate) fn b_tcp_listen(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("tcp_listen", &args, 1, span)?;
     let addr = str_arg("tcp_listen", &args[0], span)?;
-    let listener =
-        std::net::TcpListener::bind(addr).map_err(|e| RuntimeError::new(format!("tcp_listen('{addr}'): {e}"), span))?;
-    Ok(VmValue::TcpListener(Arc::new(listener)))
+    let l = crate::conn::listen(addr).map_err(|e| io_err(&format!("tcp_listen('{addr}')"), e, span))?;
+    Ok(VmValue::TcpListener(Arc::new(l)))
 }
 
-/// 97: tcp_accept(server) → TcpConn  (블로킹)
+/// 97: tcp_accept(server) → TcpConn (다음 연결을 기다린다)
 pub(crate) fn b_tcp_accept(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("tcp_accept", &args, 1, span)?;
     match &args[0] {
         VmValue::TcpListener(l) => {
-            let (stream, _peer) = l.accept().map_err(|e| RuntimeError::new(format!("tcp_accept(): {e}"), span))?;
-            Ok(VmValue::TcpConn(Arc::new(Mutex::new(stream))))
+            let c = crate::conn::accept(l).map_err(|e| io_err("tcp_accept()", e, span))?;
+            Ok(VmValue::TcpConn(Arc::new(c)))
         }
         other => Err(RuntimeError::new(format!("tcp_accept: TcpListener 필요, {} 발견", other.type_name()), span)),
     }
@@ -30,105 +43,67 @@ pub(crate) fn b_tcp_accept(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Resu
 
 /// 98: tcp_read(conn) → str  (최대 4096바이트 1회 읽기, EOF면 "")
 pub(crate) fn b_tcp_read(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("tcp_read", &args, 1, span)?;
-    match &args[0] {
-        VmValue::TcpConn(c) => {
-            use std::io::Read;
-            let mut buf = [0u8; 4096];
-            let n = {
-                let mut s = lock_conn(c);
-                s.read(&mut buf).map_err(|e| RuntimeError::new(format!("tcp_read(): {e}"), span))?
-            };
-            Ok(VmValue::str(String::from_utf8_lossy(&buf[..n]).into_owned()))
-        }
-        other => Err(RuntimeError::new(format!("tcp_read: TcpConn 필요, {} 발견", other.type_name()), span)),
-    }
+    let mut buf = [0u8; 4096];
+    let n = conn_arg("tcp_read", &args[0], span)?.read(&mut buf).map_err(|e| io_err("tcp_read()", e, span))?;
+    Ok(VmValue::str(String::from_utf8_lossy(&buf[..n]).into_owned()))
 }
 
 /// 99: tcp_write(conn, data: Str|Bytes) → nil
 pub(crate) fn b_tcp_write(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("tcp_write", &args, 2, span)?;
     let data = data_arg("tcp_write", &args[1], span)?;
-    match &args[0] {
-        VmValue::TcpConn(c) => {
-            use std::io::Write;
-            let mut s = lock_conn(c);
-            s.write_all(data).map_err(|e| RuntimeError::new(format!("tcp_write(): {e}"), span))?;
-            Ok(VmValue::Nil)
-        }
-        other => Err(RuntimeError::new(format!("tcp_write: TcpConn 필요, {} 발견", other.type_name()), span)),
-    }
+    conn_arg("tcp_write", &args[0], span)?.write_all(data).map_err(|e| io_err("tcp_write()", e, span))?;
+    Ok(VmValue::Nil)
 }
 
 /// 100: tcp_close(conn) → nil
 pub(crate) fn b_tcp_close(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("tcp_close", &args, 1, span)?;
-    match &args[0] {
-        VmValue::TcpConn(c) => {
-            let s = lock_conn(c);
-            let _ = s.shutdown(std::net::Shutdown::Both);
-            Ok(VmValue::Nil)
-        }
-        other => Err(RuntimeError::new(format!("tcp_close: TcpConn 필요, {} 발견", other.type_name()), span)),
-    }
+    conn_arg("tcp_close", &args[0], span)?.close();
+    Ok(VmValue::Nil)
 }
 
 /// 101: tcp_read_until(conn, marker) → marker 나올 때까지 누적 읽기
 pub(crate) fn b_tcp_read_until(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("tcp_read_until", &args, 2, span)?;
     let marker = str_arg("tcp_read_until", &args[1], span)?;
-    match &args[0] {
-        VmValue::TcpConn(c) => {
-            use std::io::Read;
-            let mut acc = String::new();
-            let mut buf = [0u8; 1024];
-            loop {
-                if !marker.is_empty() && acc.contains(marker) {
-                    break;
-                }
-                let n = {
-                    let mut s = lock_conn(c);
-                    s.read(&mut buf).map_err(|e| RuntimeError::new(format!("tcp_read_until(): {e}"), span))?
-                };
-                if n == 0 {
-                    break;
-                } // EOF
-                acc.push_str(&String::from_utf8_lossy(&buf[..n]));
-            }
-            Ok(VmValue::str(acc))
+    let c = conn_arg("tcp_read_until", &args[0], span)?;
+    let mut acc = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut seen = 0;
+    // 새로 온 부분(과 경계에 걸칠 수 있는 꼬리)만 다시 찾는다
+    while marker.is_empty() || find_subseq(&acc[seen..], marker.as_bytes()).is_none() {
+        seen = acc.len().saturating_sub(marker.len().saturating_sub(1));
+        let n = c.read(&mut buf).map_err(|e| io_err("tcp_read_until()", e, span))?;
+        if n == 0 {
+            break; // EOF
         }
-        other => Err(RuntimeError::new(format!("tcp_read_until: TcpConn 필요, {} 발견", other.type_name()), span)),
+        acc.extend_from_slice(&buf[..n]);
     }
+    Ok(VmValue::str(String::from_utf8_lossy(&acc).into_owned()))
 }
 
 /// 102: tcp_set_timeout(conn, ms) → 읽기 타임아웃 설정 (0 = 무제한)
 pub(crate) fn b_tcp_set_timeout(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("tcp_set_timeout", &args, 2, span)?;
     let ms = int_of("tcp_set_timeout", &args[1], span)?;
-    match &args[0] {
-        VmValue::TcpConn(c) => {
-            let dur = if ms <= 0 { None } else { Some(std::time::Duration::from_millis(ms as u64)) };
-            let s = lock_conn(c);
-            s.set_read_timeout(dur).map_err(|e| RuntimeError::new(format!("tcp_set_timeout(): {e}"), span))?;
-            Ok(VmValue::Nil)
-        }
-        other => Err(RuntimeError::new(format!("tcp_set_timeout: TcpConn 필요, {} 발견", other.type_name()), span)),
-    }
+    let d = (ms > 0).then(|| Duration::from_millis(ms as u64));
+    conn_arg("tcp_set_timeout", &args[0], span)?.set_read_timeout(d);
+    Ok(VmValue::Nil)
 }
 
 /// 105: tcp_send_file(conn, path) → Int (보낸 바이트 수). UTF-8 변환 없이 무손실 전송.
 pub(crate) fn b_tcp_send_file(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("tcp_send_file", &args, 2, span)?;
+    use std::io::Read;
     let path = str_arg("tcp_send_file", &args[1], span)?;
-    let bytes = std::fs::read(path).map_err(|e| RuntimeError::new(format!("tcp_send_file('{path}'): {e}"), span))?;
-    match &args[0] {
-        VmValue::TcpConn(c) => {
-            use std::io::Write;
-            let mut s = lock_conn(c);
-            s.write_all(&bytes).map_err(|e| RuntimeError::new(format!("tcp_send_file(): {e}"), span))?;
-            Ok(VmValue::Int(bytes.len() as i64))
+    let c = conn_arg("tcp_send_file", &args[0], span)?;
+    let file_err = |e: std::io::Error| RuntimeError::new(format!("tcp_send_file('{path}'): {e}"), span);
+    let mut f = std::fs::File::open(path).map_err(file_err)?;
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut sent = 0i64;
+    loop {
+        let n = f.read(&mut buf).map_err(file_err)?;
+        if n == 0 {
+            return Ok(VmValue::Int(sent));
         }
-        other => Err(RuntimeError::new(format!("tcp_send_file: TcpConn 필요, {} 발견", other.type_name()), span)),
+        c.write_all(&buf[..n]).map_err(|e| io_err("tcp_send_file()", e, span))?;
+        sent += n as i64;
     }
 }
 
@@ -136,7 +111,6 @@ pub(crate) fn b_tcp_send_file(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> R
 pub(crate) fn b_serve_event(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
     // handler: fn(req_str) -> resp_str. 단일 스레드가 리액터로 많은 연결을
     // 멀티플렉싱 → 유휴 keep-alive 연결이 스레드를 점유하지 않음(C10K 1차).
-    req_args("serve_event", &args, 2, span)?;
     let addr = str_arg("serve_event", &args[0], span)?;
     let handler = match &args[1] {
         VmValue::Closure(c) => c.clone(),
@@ -149,18 +123,34 @@ pub(crate) fn b_serve_event(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Resu
 
 /// 107: tcp_connect(addr) → TcpConn  (예: "example.com:80")
 pub(crate) fn b_tcp_connect(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("tcp_connect", &args, 1, span)?;
     let addr = str_arg("tcp_connect", &args[0], span)?;
-    let stream = std::net::TcpStream::connect(addr)
-        .map_err(|e| RuntimeError::new(format!("tcp_connect('{addr}'): {e}"), span))?;
-    Ok(VmValue::TcpConn(Arc::new(Mutex::new(stream))))
+    let c = connect(addr.to_string(), None)
+        .and_then(|r| r.map_err(|e| io_err(&format!("tcp_connect('{addr}')"), e, span)))?;
+    Ok(VmValue::TcpConn(Arc::new(c)))
 }
 
-/// 108: http_get(url) → {status, headers, body}
-pub(crate) fn b_http_get(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("http_get", &args, 1, span)?;
+/// 이름을 풀고 주소마다 연결을 시도한다. 끊을 수 없는 일이라 따로 맡겨 두고, 취소되면 기다리지 않는다.
+fn connect(addr: String, limit: Option<Duration>) -> Result<std::io::Result<Conn>, RuntimeError> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    crate::task::run_blocking(move || {
+        let Some(t) = limit else { return TcpStream::connect(&addr).and_then(Conn::new) };
+        let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "주소를 찾을 수 없음");
+        for a in addr.to_socket_addrs()? {
+            match TcpStream::connect_timeout(&a, t) {
+                Ok(s) => return Conn::new(s),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    })
+}
+
+/// 108: http_get(url[, headers[, options]]) → {status, headers, body}
+pub(crate) fn b_http_get(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
     let url = str_arg("http_get", &args[0], span)?;
-    http_get(url, span)
+    let (_, hs) = http_body_and_headers("http_get", None, args.get(1), span)?;
+    let opts = http_opts("http_get", args.get(2), span)?;
+    run_http(vm, "http_get", "GET", url, None, &hs, opts, span)
 }
 
 /// 요청 헤더 목록 (이름, 값) — 순서 유지.
@@ -231,13 +221,6 @@ fn http_body_and_headers(
 
 /// 132: http_post(url, body[, headers[, options]]) → {status, headers, body}
 pub(crate) fn b_http_post(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    if !(2..=4).contains(&args.len()) {
-        return Err(RuntimeError::new(
-            format!("http_post(): 2~4개 인자 필요 (url, body[, headers[, options]]), {}개 전달", args.len()),
-            span,
-        )
-        .with_kind(kind::ARGUMENT));
-    }
     let url = str_arg("http_post", &args[0], span)?;
     let (body, hs) = http_body_and_headers("http_post", args.get(1), args.get(2), span)?;
     let opts = http_opts("http_post", args.get(3), span)?;
@@ -246,16 +229,6 @@ pub(crate) fn b_http_post(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result
 
 /// 133: http_request(method, url[, body[, headers[, options]]]) → {status, headers, body}
 pub(crate) fn b_http_request(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    if !(2..=5).contains(&args.len()) {
-        return Err(RuntimeError::new(
-            format!(
-                "http_request(): 2~5개 인자 필요 (method, url[, body[, headers[, options]]]), {}개 전달",
-                args.len()
-            ),
-            span,
-        )
-        .with_kind(kind::ARGUMENT));
-    }
     let method = str_arg("http_request", &args[0], span)?;
     let url = str_arg("http_request", &args[1], span)?;
     let (body, hs) = http_body_and_headers("http_request", args.get(2), args.get(3), span)?;
@@ -287,19 +260,10 @@ fn run_http(
 
 /// 122: tcp_read_bytes(conn) → Bytes (최대 4096바이트 1회 읽기, EOF면 빈 Bytes)
 pub(crate) fn b_tcp_read_bytes(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("tcp_read_bytes", &args, 1, span)?;
-    match &args[0] {
-        VmValue::TcpConn(c) => {
-            use std::io::Read;
-            let mut buf = [0u8; 4096];
-            let n = {
-                let mut s = lock_conn(c);
-                s.read(&mut buf).map_err(|e| RuntimeError::new(format!("tcp_read_bytes(): {e}"), span))?
-            };
-            Ok(VmValue::Bytes(Arc::new(buf[..n].to_vec())))
-        }
-        other => Err(RuntimeError::new(format!("tcp_read_bytes: TcpConn 필요, {} 발견", other.type_name()), span)),
-    }
+    let mut buf = [0u8; 4096];
+    let c = conn_arg("tcp_read_bytes", &args[0], span)?;
+    let n = c.read(&mut buf).map_err(|e| io_err("tcp_read_bytes()", e, span))?;
+    Ok(VmValue::Bytes(Arc::new(buf[..n].to_vec())))
 }
 
 // ── serve_event ─────────────────────────────────────────────────────────────
@@ -337,7 +301,7 @@ impl EventConn {
             let Some(resp) = handle(String::from_utf8_lossy(&req).into_owned()) else { return false };
             // 큰 응답도 끝까지 보내도록 쓰는 동안만 블로킹으로 바꾼다
             let _ = self.stream.set_nonblocking(false);
-            let _ = self.stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
+            let _ = self.stream.set_write_timeout(Some(Duration::from_secs(10)));
             let sent = self.stream.write_all(&resp).is_ok();
             let _ = self.stream.set_nonblocking(true);
             if !sent {
@@ -361,8 +325,11 @@ fn event_server(vm: &mut Vm, addr: &str, handler: &Arc<VmClosure>, span: Span) -
     let mut handle = |req: String| {
         // 요청마다 독립된 작업처럼 실행한다 (요청 사이에 상태가 새지 않는다)
         let (h, states) = isolate_closure(handler);
-        let ctl = crate::task::current().unwrap_or_default();
-        let r = Vm::run_spawned(output.clone(), h, vec![VmValue::str(req)], span, ctl);
+        let ctl = crate::task::TaskCtl::new();
+        let r = {
+            let _fwd = crate::task::forward_cancel(&ctl);
+            Vm::run_spawned(output.clone(), h, vec![VmValue::str(req)], span, ctl)
+        };
         crate::cycles::collect(states);
         match r.and_then(|v| auto_resolve(v, span)) {
             Ok(VmValue::Bytes(b)) => Some(b.to_vec()),
@@ -375,10 +342,11 @@ fn event_server(vm: &mut Vm, addr: &str, handler: &Arc<VmClosure>, span: Span) -
     };
     let mut conns: std::collections::HashMap<usize, EventConn> = std::collections::HashMap::new();
     let mut next_key = LISTENER + 1;
+    // 취소되면 기다리던 리액터가 깨어난다
+    let _cancel = crate::task::on_cancel(reactor.waker());
     loop {
         crate::task::check_cancel()?;
-        // 취소를 확인할 수 있도록 주기적으로 깨어난다
-        let ready = reactor.wait(Some(std::time::Duration::from_millis(500))).map_err(|e| err(format!("wait: {e}")))?;
+        let ready = reactor.wait(None).map_err(|e| err(format!("wait: {e}")))?;
         for key in ready {
             if key == LISTENER {
                 while let Ok((stream, _)) = listener.accept() {
@@ -449,7 +417,7 @@ fn parse_http_url(url: &str, span: Span) -> Result<HttpUrl, RuntimeError> {
 
 /// TCP 스트림에 TLS를 입힌다. 설정(루트 인증서 포함)은 프로세스당 한 번만 만든다.
 #[cfg(feature = "https")]
-fn tls_wrap(mut tcp: std::net::TcpStream, host: &str) -> Result<Box<dyn HttpStream>, String> {
+fn tls_wrap(mut tcp: ConnIo, host: &str) -> Result<Box<dyn HttpStream>, String> {
     use rustls::pki_types::ServerName;
     static CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
     let config = CONFIG
@@ -472,7 +440,7 @@ fn tls_wrap(mut tcp: std::net::TcpStream, host: &str) -> Result<Box<dyn HttpStre
 }
 
 #[cfg(not(feature = "https"))]
-fn tls_wrap(_tcp: std::net::TcpStream, _host: &str) -> Result<Box<dyn HttpStream>, String> {
+fn tls_wrap(_tcp: ConnIo, _host: &str) -> Result<Box<dyn HttpStream>, String> {
     Err("이 bang 빌드는 https를 지원하지 않음 (`https` feature 없이 빌드됨) — http:// 를 쓰세요".into())
 }
 
@@ -482,25 +450,20 @@ fn is_eof_like(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::UnexpectedEof
 }
 
-/// http_get(url) → {status: Int, headers: Map(소문자 키), body: Str}
-pub(crate) fn http_get(url: &str, span: Span) -> Result<VmValue, RuntimeError> {
-    http_request("http_get", "GET", url, None, &[], &HttpOpts::default(), None, span)
-}
-
 /// 기본 응답 대기 시간 (옵션 `timeout_ms`로 바꿀 수 있다 — Phase 63).
 const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 
 /// http_post/http_request의 옵션 맵 (Phase 63).
 pub(crate) struct HttpOpts {
     /// 연결·쓰기·읽기 각각의 대기 상한. None = 무제한 (`timeout_ms: 0`).
-    pub timeout: Option<std::time::Duration>,
+    pub timeout: Option<Duration>,
     /// 줄 단위 수신 콜백 (`on_line`) — 2xx 응답 본문을 받는 대로 한 줄씩 넘긴다.
     pub on_line: Option<VmValue>,
 }
 
 impl Default for HttpOpts {
     fn default() -> Self {
-        Self { timeout: Some(std::time::Duration::from_millis(DEFAULT_TIMEOUT_MS)), on_line: None }
+        Self { timeout: Some(Duration::from_millis(DEFAULT_TIMEOUT_MS)), on_line: None }
     }
 }
 
@@ -516,7 +479,7 @@ pub(crate) fn http_opts(fname: &str, v: Option<&VmValue>, span: Span) -> Result<
     for (k, val) in m.iter() {
         match (k.to_string().as_str(), val) {
             ("timeout_ms", VmValue::Int(ms)) if *ms >= 0 => {
-                o.timeout = if *ms == 0 { None } else { Some(std::time::Duration::from_millis(*ms as u64)) };
+                o.timeout = if *ms == 0 { None } else { Some(Duration::from_millis(*ms as u64)) };
             }
             ("timeout_ms", other) => {
                 return Err(bad(format!("timeout_ms는 0 이상의 int여야 함 (0 = 무제한), {other} 발견")))
@@ -689,12 +652,19 @@ pub(crate) fn http_request(
     use std::io::{Read, Write};
     let HttpUrl { tls, host, port, path } = parse_http_url(url, span)?;
     let err = |m: String| RuntimeError::new(format!("{fname}('{url}'): {m}"), span);
-    let timeout_msg = || match opts.timeout {
-        Some(d) => format!("응답 대기 시간 초과 ({}ms — 옵션 timeout_ms로 늘릴 수 있음)", d.as_millis()),
-        None => "응답 대기 시간 초과".to_string(),
+    // 소켓 에러: 취소 → 시한 → 그 밖
+    let fail = |what: &str, e: std::io::Error| {
+        if let Err(c) = crate::task::check_cancel() {
+            return c;
+        }
+        match opts.timeout {
+            Some(d) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                err(format!("{what} — 대기 시간 초과 ({}ms, 옵션 timeout_ms로 늘릴 수 있음)", d.as_millis()))
+                    .with_kind(kind::TIMEOUT)
+            }
+            _ => err(format!("{what}: {e}")),
+        }
     };
-    let is_timeout =
-        |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut);
     if method.is_empty() || !method.chars().all(|c| c.is_ascii_uppercase()) {
         return Err(RuntimeError::new(
             format!("{fname}(): 메서드는 대문자 영문이어야 함 (GET, POST, PUT, DELETE ...), '{method}' 발견"),
@@ -713,16 +683,15 @@ pub(crate) fn http_request(
         }
     }
 
-    let tcp = connect_tcp(&host, port, opts.timeout).map_err(|e| {
-        if is_timeout(&e) {
-            err(format!("연결 시간 초과: {e}"))
-        } else {
-            err(format!("연결 실패: {e}"))
-        }
-    })?;
-    let _ = tcp.set_read_timeout(opts.timeout);
-    let _ = tcp.set_write_timeout(opts.timeout);
-    let mut stream: Box<dyn HttpStream> = if tls { tls_wrap(tcp, &host).map_err(err)? } else { Box::new(tcp) };
+    let tcp = connect(format!("{host}:{port}"), opts.timeout)?.map_err(|e| fail("연결 실패", e))?;
+    tcp.set_read_timeout(opts.timeout);
+    tcp.set_write_timeout(opts.timeout);
+    let tcp = ConnIo(Arc::new(tcp));
+    let mut stream: Box<dyn HttpStream> = if tls {
+        tls_wrap(tcp, &host).map_err(|m| crate::task::check_cancel().err().unwrap_or_else(|| err(m)))?
+    } else {
+        Box::new(tcp)
+    };
 
     let has = |name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
@@ -746,13 +715,7 @@ pub(crate) fn http_request(
     if let Some(b) = body {
         wire.extend_from_slice(b);
     }
-    stream.write_all(&wire).map_err(|e| {
-        if is_timeout(&e) {
-            err(timeout_msg())
-        } else {
-            err(format!("요청 전송 실패: {e}"))
-        }
-    })?;
+    stream.write_all(&wire).and_then(|()| stream.flush()).map_err(|e| fail("요청 전송 실패", e))?;
 
     // 헤더 끝(\r\n\r\n)까지 먼저 읽는다. read_to_end는 서버가 keep-alive면
     // 타임아웃까지 대기하므로 쓰지 않는다.
@@ -765,8 +728,7 @@ pub(crate) fn http_request(
         let n = match stream.read(&mut buf) {
             Ok(n) => n,
             Err(e) if is_eof_like(&e) => 0,
-            Err(e) if is_timeout(&e) => return Err(err(timeout_msg())),
-            Err(e) => return Err(err(format!("응답 수신 실패: {e}"))),
+            Err(e) => return Err(fail("응답 수신 실패", e)),
         };
         if n == 0 {
             return Err(err("헤더 완성 전 연결 종료".into()));
@@ -841,8 +803,7 @@ pub(crate) fn http_request(
             Ok(0) => dec.finish_on_eof().map_err(&err)?,
             Ok(n) => dec.raw.extend_from_slice(&buf[..n]),
             Err(ref e) if is_eof_like(e) => dec.finish_on_eof().map_err(&err)?,
-            Err(ref e) if is_timeout(e) => return Err(err(timeout_msg())),
-            Err(e) => return Err(err(format!("본문 수신 실패: {e}"))),
+            Err(e) => return Err(fail("본문 수신 실패", e)),
         }
     }
     if let (Some(s), false) = (sink.as_mut(), stopped) {
@@ -857,20 +818,4 @@ pub(crate) fn http_request(
         if streaming { VmValue::Nil } else { VmValue::str(String::from_utf8_lossy(&body_buf).into_owned()) },
     );
     Ok(VmValue::map(map))
-}
-
-/// 이름 해석 후 주소마다 연결을 시도한다 (대기 상한이 있으면 connect_timeout).
-fn connect_tcp(host: &str, port: u16, timeout: Option<std::time::Duration>) -> std::io::Result<std::net::TcpStream> {
-    use std::net::ToSocketAddrs;
-    let Some(t) = timeout else {
-        return std::net::TcpStream::connect((host, port));
-    };
-    let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "주소를 찾을 수 없음");
-    for addr in (host, port).to_socket_addrs()? {
-        match std::net::TcpStream::connect_timeout(&addr, t) {
-            Ok(s) => return Ok(s),
-            Err(e) => last = e,
-        }
-    }
-    Err(last)
 }

@@ -335,7 +335,7 @@ try {
 - `throw <식>`은 문자열·맵·숫자 등 **임의의 값**을 던지며, 가장 가까운 바깥
   `try`의 `catch`로 (호출 스택을 가로질러) 전파된다.
 - 내장 런타임 에러도 `catch`로 잡히며, catch 변수엔 맵 **`{kind, message, line, col}`**이
-  바인딩된다 (`e.kind`로 종류 구별 — `zero_division`/`index`/`key`/`type`/`io` 등, SPEC 8.2).
+  바인딩된다 (`e.kind`로 종류 구별 — `zero_division`/`index`/`key`/`type`/`io`/`timeout` 등, SPEC 8.2).
 - 맵에 없는 키를 읽으면 `key` 에러다 — 없을 수 있는 키는 `get(m, k, 기본값)`/`has(m, k)`.
 - `catch` 안에서 다시 `throw`하면 더 바깥 `try`로 전파된다(re-throw).
 - 잡히지 않은 예외는 프로그램을 종료시킨다.

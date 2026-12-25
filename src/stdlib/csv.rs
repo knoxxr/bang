@@ -65,7 +65,6 @@ pub(crate) fn parse_csv(text: &str) -> Result<Vec<Vec<String>>, String> {
 
 /// 130: csv_parse(text) → [[str, ...], ...]
 pub(crate) fn b_csv_parse(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("csv_parse", &args, 1, span)?;
     let text = str_arg("csv_parse", &args[0], span)?;
     let rows = parse_csv(text).map_err(|m| RuntimeError::new(format!("csv_parse(): {m}"), span))?;
     Ok(VmValue::list(rows.into_iter().map(|r| VmValue::list(r.into_iter().map(VmValue::str).collect())).collect()))
@@ -86,7 +85,6 @@ fn csv_field(v: &VmValue) -> String {
 
 /// 131: csv_stringify(rows) → CSV 텍스트 (행마다 \n, 필요한 필드만 따옴표, nil은 빈 칸)
 pub(crate) fn b_csv_stringify(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("csv_stringify", &args, 1, span)?;
     let rows = list_ref("csv_stringify", &args[0], span)?;
     let mut out = String::new();
     for (i, row) in rows.iter().enumerate() {

@@ -11,6 +11,10 @@ use std::fs;
 use std::io;
 use std::process;
 
+/// 메모리 한도(--max-memory)를 위해 할당량을 센다.
+#[global_allocator]
+static ALLOC: bang::limits::Counting = bang::limits::Counting;
+
 fn main() {
     // 넉넉한 스택의 스레드에서 실행한다 (깊이 중첩된 식·콜백)
     if let Err(e) = bang::stack::run_big(real_main) {
@@ -47,7 +51,7 @@ fn real_main() {
             // 알려진 명령이 아니면 파일 경로로 간주해 실행한다.
             // (bang script.bang  /  ./script.bang  /  bang - )
             // 권한 플래그로 시작해도 run으로 본다 (bang --sandbox app.bang — Phase 64)
-            let perm_flag = other == "--sandbox" || other.starts_with("--allow-");
+            let perm_flag = other == "--sandbox" || other.starts_with("--allow-") || other.starts_with("--max-");
             if other == "-" || perm_flag || std::path::Path::new(other).is_file() {
                 cmd_run(&args[1..]);
             } else {
@@ -72,7 +76,9 @@ fn print_usage() {
     eprintln!("  bang <명령> [옵션] [인자...]");
     eprintln!();
     eprintln!("명령:");
-    eprintln!("  run     [--dump-ast] [--json] [권한] <파일|-> [인자...]  .bang 파일/표준입력 실행 (바이트코드 VM)");
+    eprintln!(
+        "  run     [--dump-ast] [--json] [권한·한도] <파일|-> [인자...]  .bang 파일/표준입력 실행 (바이트코드 VM)"
+    );
     eprintln!("  compile -o <출력> <파일>  [실험적] AOT 컴파일 (C 트랜스파일 + cc -O2,");
     eprintln!("                    정수·문자열·함수만 지원 — 리스트/맵/동시성 미지원)");
     eprintln!("  check   [--json] <파일>  오류 검사 (실행 없음, --json: 진단을 JSON Lines로)");
@@ -80,7 +86,7 @@ fn print_usage() {
     eprintln!("  parse   <파일>   AST 출력");
     eprintln!("  tokenize <파일>  토큰화 출력 (디버그)");
     eprintln!("  repl             대화형 셸(REPL) 시작");
-    eprintln!("  test [권한] [경로...]  테스트 실행: *_test.bang / test_*.bang 파일의 test_* 함수");
+    eprintln!("  test [권한·한도] [경로...]  테스트 실행: *_test.bang / test_*.bang 파일의 test_* 함수");
     eprintln!("  fmt [--check] [경로...]  들여쓰기 정규화 (--check: 바뀔 파일만 보고, exit 1)");
     eprintln!("  new <디렉토리>   새 프로젝트 스캐폴딩 (main.bang + bang.toml)");
     eprintln!("  add <이름> <git-url[@rev]>  의존성 추가 (bang.toml + bang_modules/ 설치)");
@@ -93,6 +99,10 @@ fn print_usage() {
     eprintln!("  --allow-read[=경로,..]    파일 읽기       --allow-write[=경로,..]  파일 쓰기");
     eprintln!("  --allow-net[=호스트[:포트],..]  네트워크  --allow-run[=프로그램,..]  proc_run");
     eprintln!("  --allow-env[=이름,..]     환경 변수       --allow-all              전부");
+    eprintln!();
+    eprintln!("한도 (run/test, 파일 앞에 — 넘으면 limit 에러로 끝남):");
+    eprintln!("  --max-time=10s            실행 시간 (ms, s, m, h)");
+    eprintln!("  --max-memory=256m         메모리 (k, m, g)");
 }
 
 // ============================================================================
@@ -193,20 +203,12 @@ fn cmd_run(args: &[String]) {
     let mut script_args: Vec<String> = Vec::new();
     let mut perms = bang::permissions::Permissions::default();
     let mut sandboxed = false;
+    let mut limits = bang::limits::Limits::default();
 
     // 옵션은 파일 경로 앞에만 온다. 경로 뒤의 모든 인자는 스크립트의 것이다 (args() — Phase 62).
     for (i, arg) in args.iter().enumerate() {
-        // 권한 모드 플래그 (Phase 64): --sandbox, --allow-read[=..] 등
-        match bang::permissions::parse_flag(&mut perms, arg) {
-            Ok(true) => {
-                sandboxed = true;
-                continue;
-            }
-            Ok(false) => {}
-            Err(m) => {
-                eprintln!("오류: {m}");
-                process::exit(1);
-            }
+        if guard_flag(arg, &mut perms, &mut sandboxed, &mut limits) {
+            continue;
         }
         match arg.as_str() {
             "--dump-ast" => dump_ast = true,
@@ -259,7 +261,25 @@ fn cmd_run(args: &[String]) {
         process::exit(1);
     }
 
+    let _root = bang::task::enter(bang::limits::install(limits));
     run_vm_program(&prog, &source, path);
+}
+
+/// 권한(--sandbox, --allow-*)과 한도(--max-*) 플래그면 반영하고 true. 잘못된 값이면 끝낸다.
+fn guard_flag(
+    arg: &str,
+    perms: &mut bang::permissions::Permissions,
+    sandboxed: &mut bool,
+    limits: &mut bang::limits::Limits,
+) -> bool {
+    let r = bang::permissions::parse_flag(perms, arg).and_then(|p| {
+        *sandboxed |= p;
+        Ok(p || bang::limits::parse_flag(limits, arg)?)
+    });
+    r.unwrap_or_else(|m| {
+        eprintln!("오류: {m}");
+        process::exit(1);
+    })
 }
 
 fn run_vm_program(prog: &bang::ast::Program, source: &str, path: &str) {
@@ -699,15 +719,11 @@ fn cmd_test(args: &[String]) {
     // 권한 플래그 (Phase 64): bang test --sandbox --allow-read=fixtures — 나머지 인자는 경로
     let mut perms = bang::permissions::Permissions::default();
     let mut sandboxed = false;
+    let mut limits = bang::limits::Limits::default();
     let mut paths: Vec<String> = Vec::new();
     for a in args {
-        match bang::permissions::parse_flag(&mut perms, a) {
-            Ok(true) => sandboxed = true,
-            Ok(false) => paths.push(a.clone()),
-            Err(m) => {
-                eprintln!("오류: {m}");
-                process::exit(1);
-            }
+        if !guard_flag(a, &mut perms, &mut sandboxed, &mut limits) {
+            paths.push(a.clone());
         }
     }
     let files = collect_bang_files(&paths, true);
@@ -719,6 +735,7 @@ fn cmd_test(args: &[String]) {
         eprintln!("테스트 파일이 없습니다 (*_test.bang 또는 test_*.bang)");
         process::exit(1);
     }
+    let _root = bang::task::enter(bang::limits::install(limits));
     let started = std::time::Instant::now();
     let (mut passed, mut failed, mut broken_files) = (0usize, 0usize, 0usize);
     for file in &files {

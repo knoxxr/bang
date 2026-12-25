@@ -3,22 +3,19 @@
 use super::prelude::*;
 
 /// 66: now_ms() → epoch millis
-pub(crate) fn b_now_ms(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("now_ms", &args, 0, span)?;
+pub(crate) fn b_now_ms(_vm: &mut Vm, _args: Vec<VmValue>, _span: Span) -> Result<VmValue, RuntimeError> {
     let ms =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
     Ok(VmValue::Int(ms))
 }
 
 /// 67: random() → [0,1) float
-pub(crate) fn b_random(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("random", &args, 0, span)?;
+pub(crate) fn b_random(_vm: &mut Vm, _args: Vec<VmValue>, _span: Span) -> Result<VmValue, RuntimeError> {
     Ok(VmValue::Float(next_random()))
 }
 
 /// 68: random_int(lo, hi) → [lo, hi] 정수 (포함)
 pub(crate) fn b_random_int(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("random_int", &args, 2, span)?;
     let lo = int_of("random_int", &args[0], span)?;
     let hi = int_of("random_int", &args[1], span)?;
     if hi < lo {
@@ -31,14 +28,12 @@ pub(crate) fn b_random_int(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Resu
 
 /// 74: format_time(ms) → "YYYY-MM-DD HH:MM:SS" (UTC)
 pub(crate) fn b_format_time(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("format_time", &args, 1, span)?;
     let ms = int_of("format_time", &args[0], span)?;
     Ok(VmValue::str(format_time_utc(ms)))
 }
 
 /// 112: sleep(ms) → nil  (현재 작업만 대기 — 탄력 풀이 다른 작업 처리)
 pub(crate) fn b_sleep(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("sleep", &args, 1, span)?;
     let ms = int_of("sleep", &args[0], span)?;
     if ms < 0 {
         return Err(RuntimeError::new(format!("sleep(): 음수 시간은 허용되지 않음: {ms}"), span));

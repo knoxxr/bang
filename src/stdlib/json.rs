@@ -4,15 +4,21 @@ use super::prelude::*;
 
 /// 64: json_parse(str) → value
 pub(crate) fn b_json_parse(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("json_parse", &args, 1, span)?;
     json_parse(str_arg("json_parse", &args[0], span)?, span)
 }
 
 /// 65: json_stringify(value) → str
 pub(crate) fn b_json_stringify(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("json_stringify", &args, 1, span)?;
+    let indent = match args.get(1) {
+        None | Some(VmValue::Nil) => None,
+        Some(VmValue::Int(n)) if (0..=16).contains(n) => Some(*n as usize),
+        Some(other) => {
+            let m = format!("json_stringify(): 들여쓰기는 0~16의 int여야 함, {other} 발견");
+            return Err(RuntimeError::new(m, span).with_kind(kind::ARGUMENT));
+        }
+    };
     let mut out = String::new();
-    json_stringify(&args[0], &mut out, span)?;
+    write_json(&args[0], &mut out, indent, 0, span)?;
     Ok(VmValue::str(out))
 }
 
@@ -265,8 +271,27 @@ impl Parser<'_> {
 
 // ── 쓰기 ────────────────────────────────────────────────────────────────────
 
-/// 값 → JSON 텍스트. 함수·채널·Future·무한대/NaN은 표현할 수 없어 에러.
+/// 값 → 한 줄 JSON 텍스트.
 pub(crate) fn json_stringify(v: &VmValue, out: &mut String, span: Span) -> Result<(), RuntimeError> {
+    write_json(v, out, None, 0, span)
+}
+
+/// 줄을 바꾸고 depth단계 들여쓴다 (들여쓰기 출력일 때만).
+fn line_break(out: &mut String, indent: Option<usize>, depth: usize) {
+    if let Some(n) = indent {
+        out.push('\n');
+        out.extend(std::iter::repeat_n(' ', n * depth));
+    }
+}
+
+/// 값 → JSON 텍스트. 함수·채널·Future·무한대/NaN은 표현할 수 없어 에러.
+fn write_json(
+    v: &VmValue,
+    out: &mut String,
+    indent: Option<usize>,
+    depth: usize,
+    span: Span,
+) -> Result<(), RuntimeError> {
     use std::fmt::Write;
     if crate::stack::is_low() {
         return Err(RuntimeError::new("json_stringify: 값이 너무 깊게 중첩되어 있습니다", span).with_kind(kind::LIMIT));
@@ -288,7 +313,11 @@ pub(crate) fn json_stringify(v: &VmValue, out: &mut String, span: Span) -> Resul
                 if i > 0 {
                     out.push(',');
                 }
-                json_stringify(item, out, span)?;
+                line_break(out, indent, depth + 1);
+                write_json(item, out, indent, depth + 1, span)?;
+            }
+            if !items.is_empty() {
+                line_break(out, indent, depth);
             }
             out.push(']');
         }
@@ -299,18 +328,22 @@ pub(crate) fn json_stringify(v: &VmValue, out: &mut String, span: Span) -> Resul
                 if i > 0 {
                     out.push(',');
                 }
+                line_break(out, indent, depth + 1);
                 match k {
                     Key::Str(s) => json_escape(s, out),
                     Key::Int(n) => {
                         let _ = write!(out, "\"{n}\"");
                     }
                 }
-                out.push(':');
-                json_stringify(val, out, span)?;
+                out.push_str(if indent.is_some() { ": " } else { ":" });
+                write_json(val, out, indent, depth + 1, span)?;
+            }
+            if !m.is_empty() {
+                line_break(out, indent, depth);
             }
             out.push('}');
         }
-        VmValue::Future(_) => return json_stringify(&auto_resolve(v.clone(), span)?, out, span),
+        VmValue::Future(_) => return write_json(&auto_resolve(v.clone(), span)?, out, indent, depth, span),
         other => {
             return Err(RuntimeError::new(
                 format!("json_stringify: {} 타입은 직렬화할 수 없음", other.type_name()),

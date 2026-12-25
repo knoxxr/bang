@@ -132,7 +132,7 @@ impl Vm {
         macro_rules! check_cancel {
             () => {
                 if ctl.is_cancelled() {
-                    tri!(Err(crate::task::cancelled_error()));
+                    tri!(Err(ctl.error()));
                 }
             };
         }
@@ -343,7 +343,7 @@ impl Vm {
                     let mut args = Vec::with_capacity(argc as usize);
                     for i in 0..argc as usize {
                         let v = if own { take!(base as usize + i) } else { r!(base as usize + i).clone() };
-                        args.push(auto_resolve(v, Span::new(0, 0))?);
+                        args.push(builtin_arg(idx as usize, v, Span::new(0, 0))?);
                     }
                     let span = self.current_span();
                     let v = self.call_builtin(idx as usize, args, span)?;
@@ -797,7 +797,7 @@ impl Vm {
         match callee {
             VmValue::Closure(c) => self.push_frame(c.into(), at + 1, argc, fbase + dst as usize),
             VmValue::Builtin(idx) => {
-                let args = self.take_args(at + 1, argc, span)?;
+                let args = self.take_args(idx, at + 1, argc, span)?;
                 let v = self.call_builtin(idx, args, span)?;
                 self.stack[fbase + dst as usize] = v;
                 Ok(())
@@ -806,17 +806,19 @@ impl Vm {
         }
     }
 
-    fn take_args(&mut self, at: usize, n: usize, span: Span) -> Result<Vec<VmValue>, RuntimeError> {
-        self.stack[at..at + n].iter_mut().map(|v| auto_resolve(std::mem::take(v), span)).collect()
+    fn take_args(&mut self, idx: usize, at: usize, n: usize, span: Span) -> Result<Vec<VmValue>, RuntimeError> {
+        self.stack[at..at + n].iter_mut().map(|v| builtin_arg(idx, std::mem::take(v), span)).collect()
     }
 
     /// `x.f(args)`: 맵에 키 f가 있으면 그 값을 부르고(객체 관용구), 아니면 내장 함수 f(x, args).
     #[inline(never)]
     fn call_method(&mut self, fbase: usize, dst: u16, base: u16, argc: usize, site: u32) -> Result<(), RuntimeError> {
         let at = fbase + base as usize;
-        settle(&mut self.stack[at])?;
         let Some(func) = self.frames.last().map(|f| f.closure.func.clone()) else { return Ok(()) };
         let site = &func.methods[site as usize];
+        if !site.builtin.is_some_and(crate::stdlib::takes_future) {
+            settle(&mut self.stack[at])?;
+        }
         let member = match &self.stack[at] {
             VmValue::Map(m) => m.get_str(&site.name).cloned(),
             _ => None,
@@ -844,7 +846,7 @@ impl Vm {
             }
         }
         let span = self.current_span();
-        let args = self.take_args(at, argc + 1, span)?;
+        let args = self.take_args(idx, at, argc + 1, span)?;
         let v = self.call_builtin(idx, args, span)?;
         self.stack[fbase + dst as usize] = v;
         Ok(())
@@ -881,7 +883,7 @@ impl Vm {
                 r
             }
             VmValue::Builtin(idx) => {
-                let args: Result<_, _> = args.into_iter().map(|a| auto_resolve(a, span)).collect();
+                let args: Result<_, _> = args.into_iter().map(|a| builtin_arg(idx, a, span)).collect();
                 let v = self.call_builtin(idx, args?, span)?;
                 self.stack[fbase + dst as usize] = v;
                 Ok(())

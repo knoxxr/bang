@@ -267,7 +267,24 @@ impl Vm {
             }
         }
         let closure = Arc::new(VmClosure { func: main_fn, upvals: Vec::new(), globals: self.globals.clone() });
+        let _entered = crate::task::enter(self.ctl.clone());
         self.call_closure(closure.into(), std::iter::empty(), Span::new(0, 0)).map(|_| ())
+    }
+
+    /// 사용자 함수를 이 자리에서 부르되, ctl이 취소되면 멈추게 한다 (timeout).
+    /// 같은 작업 안의 호출이므로 변수는 평범한 호출처럼 공유된다.
+    pub(crate) fn call_with_ctl(
+        &mut self,
+        callee: &VmValue,
+        ctl: Arc<TaskCtl>,
+        span: Span,
+    ) -> Result<VmValue, RuntimeError> {
+        let _fwd = crate::task::forward_cancel(&ctl);
+        let _entered = crate::task::enter(ctl.clone());
+        let outer = std::mem::replace(&mut self.ctl, ctl);
+        let r = self.call_value(callee, [], span).and_then(|v| auto_resolve(v, span));
+        self.ctl = outer;
+        r
     }
 
     /// `bang test`용: 전역 슬롯의 값이 클로저면 인자 없이 **격리 실행**한다 (spawn과 같은 격리 —
@@ -276,7 +293,8 @@ impl Vm {
         match self.globals.get(slot)? {
             VmValue::Closure(c) => {
                 let (iso, states) = isolate_closure(&c);
-                let r = Vm::run_spawned(self.output.clone(), iso, Vec::new(), Span::new(0, 0), TaskCtl::new());
+                let ctl = crate::task::current().unwrap_or_default();
+                let r = Vm::run_spawned(self.output.clone(), iso, Vec::new(), Span::new(0, 0), ctl);
                 crate::cycles::collect(states);
                 Some(r)
             }
@@ -318,7 +336,7 @@ impl Vm {
                 self.call_closure(c, args.into_iter(), span)
             }
             VmValue::Builtin(i) => {
-                let args: Result<Vec<_>, _> = args.into_iter().map(|a| auto_resolve(a, span)).collect();
+                let args: Result<Vec<_>, _> = args.into_iter().map(|a| builtin_arg(*i, a, span)).collect();
                 self.call_builtin(*i, args?, span)
             }
             VmValue::Future(f) => {
@@ -476,14 +494,20 @@ impl Vm {
     }
 
     /// from 이후의 작업을 모두 조인하고, 아직 아무도 받아 보지 않은 첫 에러를 돌려준다.
+    /// 하나가 실패하면 아직 끝나지 않은 나머지는 취소한다.
     fn join_tasks(&mut self, from: usize) -> Result<(), RuntimeError> {
         let mut first = Ok(());
-        for (_, t) in self.tasks.split_off(from) {
+        let tasks = self.tasks.split_off(from);
+        crate::future::Group::watch(&tasks);
+        for (_, t) in tasks {
             let r = t.join_unobserved();
-            if first.is_ok() {
+            // 형제의 실패 때문에 취소된 작업의 "취소됨"은 원인이 아니다
+            if first.is_ok() && !r.as_ref().is_err_and(|e| e.kind == kind::CANCELLED && t.ctl().is_cancelled()) {
                 first = r;
             }
         }
+        // 기다리던 이 작업 자신이 취소됐다면 자식의 결과와 상관없이 여기서 멈춘다
+        crate::task::check_cancel()?;
         first
     }
 
@@ -540,7 +564,7 @@ impl Vm {
                 if h.fin {
                     self.push_trace(&mut e, h.depth);
                 }
-                self.unwind(h.depth, h.par, e.fatal);
+                self.unwind(h.depth, h.par);
                 let value = if h.fin {
                     let cancelled = self.ctl.take_cancel();
                     let pc = self.frames.last().map_or(0, |f| f.pc);
@@ -564,7 +588,7 @@ impl Vm {
             }
             self.push_trace(&mut e, stop);
             let par = self.par.iter().take_while(|(d, _)| *d <= stop).count();
-            self.unwind(stop, par, e.fatal);
+            self.unwind(stop, par);
             // 잡히지 않은 throw: 메시지를 만든다 (다시 던진 내장 에러 맵이면 원래 에러로 복원)
             if e.message.is_empty() {
                 if let Some(v) = &e.thrown {
@@ -602,9 +626,9 @@ impl Vm {
         }
     }
 
-    /// 프레임을 depth까지, parallel 블록을 par까지 되감는다. 그 안의 작업은 모두 조인한다
+    /// 프레임을 depth까지, parallel 블록을 par까지 되감는다. 그 안의 작업은 모두 취소하고 조인한다
     /// (작업 누수 불가 — 헌법 3조). 예외가 이미 전파 중이므로 작업의 에러는 경고로만 알린다.
-    fn unwind(&mut self, depth: usize, par: usize, cancel: bool) {
+    fn unwind(&mut self, depth: usize, par: usize) {
         let mut from = self.tasks.partition_point(|(d, _)| *d <= depth);
         if let Some((_, start)) = self.par.get(par) {
             from = from.min(*start);
@@ -612,13 +636,11 @@ impl Vm {
         self.par.truncate(par);
         if from < self.tasks.len() {
             let tasks = self.tasks.split_off(from);
-            if cancel {
-                tasks.iter().for_each(|(_, t)| t.ctl().cancel());
-            }
+            tasks.iter().for_each(|(_, t)| t.ctl().cancel());
             for (_, t) in tasks {
-                let r = t.join_unobserved();
-                if !cancel {
-                    warn_task_error(r);
+                match t.join_unobserved() {
+                    Err(e) if e.kind == kind::CANCELLED => {}
+                    r => warn_task_error(r),
                 }
             }
         }
@@ -646,6 +668,10 @@ impl Vm {
         let Some(b) = crate::stdlib::BUILTINS.get(idx) else {
             return Err(RuntimeError::new(format!("알 수 없는 내장 함수 번호: {idx}"), span));
         };
+        let n = args.len();
+        if n < b.min as usize || (n > b.max as usize && b.max != crate::stdlib::MANY) {
+            return Err(builtin_arity_error(b, n, span));
+        }
         // 권한 모드: 모든 빌트인 호출이 여기를 지나므로 경로와 무관하게 같은 검사를 받는다
         if crate::permissions::active() {
             if let Err(m) = crate::permissions::check(b.name, &args) {
@@ -699,6 +725,15 @@ impl Vm {
     }
 }
 
+/// 내장 함수에 넘길 인자: Future는 기다려 값으로 바꾼다 (Future 자체를 다루는 내장 함수는 그대로).
+#[inline]
+fn builtin_arg(idx: usize, v: VmValue, span: Span) -> Result<VmValue, RuntimeError> {
+    match &v {
+        VmValue::Future(_) if !crate::stdlib::takes_future(idx) => auto_resolve(v, span),
+        _ => Ok(v),
+    }
+}
+
 fn frame_span(f: &Frame) -> Span {
     f.closure.func.spans.get(f.pc.saturating_sub(1)).copied().unwrap_or(Span::new(0, 0))
 }
@@ -712,6 +747,16 @@ fn warn_task_error(r: Result<(), RuntimeError>) {
 #[cold]
 fn not_callable(v: &VmValue, span: Span) -> RuntimeError {
     RuntimeError::new(format!("호출할 수 없는 값: {}", v.type_name()), span).with_kind(kind::TYPE)
+}
+
+#[cold]
+fn builtin_arity_error(b: &crate::stdlib::Builtin, got: usize, span: Span) -> RuntimeError {
+    let need = match (b.min, b.max) {
+        (lo, hi) if lo == hi => format!("{lo}개"),
+        (lo, crate::stdlib::MANY) => format!("{lo}개 이상"),
+        (lo, hi) => format!("{lo}~{hi}개"),
+    };
+    RuntimeError::new(format!("{}(): {need} 인자 필요, {got}개 전달", b.name), span).with_kind(kind::ARGUMENT)
 }
 
 #[cold]

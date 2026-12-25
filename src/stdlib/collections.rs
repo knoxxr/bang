@@ -71,8 +71,7 @@ impl Seen {
 }
 
 /// 13: push(list, val)
-pub(crate) fn b_push(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
-    req_args("push", &args, 2, span)?;
+pub(crate) fn b_push(_vm: &mut Vm, args: Vec<VmValue>, _span: Span) -> Res {
     let mut it = args.into_iter();
     let (mut list, v) = (it.next().unwrap_or_default(), it.next().unwrap_or_default());
     push(&mut list, v)?;
@@ -81,7 +80,6 @@ pub(crate) fn b_push(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
 
 /// 14: pop(list)
 pub(crate) fn b_pop(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
-    req_args("pop", &args, 1, span)?;
     match &args[0] {
         VmValue::List(v) => Ok(v.last().cloned().unwrap_or(VmValue::Nil)),
         other => Err(wrong("pop()", "List", other, span)),
@@ -90,7 +88,6 @@ pub(crate) fn b_pop(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
 
 /// 15: keys(map) — 삽입 순서
 pub(crate) fn b_keys(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
-    req_args("keys", &args, 1, span)?;
     match &args[0] {
         VmValue::Map(m) => Ok(VmValue::list(m.keys().map(key_value).collect())),
         other => Err(wrong("keys()", "Map", other, span)),
@@ -99,7 +96,6 @@ pub(crate) fn b_keys(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
 
 /// 16: values(map) — keys()와 같은 순서
 pub(crate) fn b_values(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
-    req_args("values", &args, 1, span)?;
     match &args[0] {
         VmValue::Map(m) => Ok(VmValue::list(m.values().cloned().collect())),
         other => Err(wrong("values()", "Map", other, span)),
@@ -112,8 +108,7 @@ pub(crate) fn b_range(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
     let (start, end, step) = match args.len() {
         1 => (0, int(0)?, 1),
         2 => (int(0)?, int(1)?, 1),
-        3 => (int(0)?, int(1)?, int(2)?),
-        _ => return Err(RuntimeError::new("range: 인자 1~3개 필요", span)),
+        _ => (int(0)?, int(1)?, int(2)?),
     };
     if step == 0 {
         return Err(RuntimeError::new("range: step는 0이 될 수 없음", span));
@@ -133,7 +128,6 @@ pub(crate) fn b_range(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
 
 /// 33: sort(list) → 정렬한 새 리스트 (숫자끼리 또는 문자열끼리)
 pub(crate) fn b_sort(_vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Res {
-    req_args("sort", &args, 1, span)?;
     let mut list = list_arg("sort", args.swap_remove(0), span)?;
     sort_with(&mut list, |v| v, span)?;
     Ok(VmValue::list(list))
@@ -141,7 +135,6 @@ pub(crate) fn b_sort(_vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Res {
 
 /// 34: reverse(list) → 뒤집은 새 리스트
 pub(crate) fn b_reverse(_vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Res {
-    req_args("reverse", &args, 1, span)?;
     let mut list = list_arg("reverse", args.swap_remove(0), span)?;
     list.reverse();
     Ok(VmValue::list(list))
@@ -149,7 +142,6 @@ pub(crate) fn b_reverse(_vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Res
 
 /// (리스트, 함수) 인자 두 개를 꺼낸다.
 fn list_and_fn(name: &str, args: Vec<VmValue>, span: Span) -> Result<(Vec<VmValue>, VmValue), RuntimeError> {
-    req_args(name, &args, 2, span)?;
     let mut it = args.into_iter();
     let list = list_arg(name, it.next().unwrap_or_default(), span)?;
     Ok((list, it.next().unwrap_or_default()))
@@ -184,7 +176,6 @@ pub(crate) fn b_filter(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
 
 /// 37: reduce(list, fn, init) → value
 pub(crate) fn b_reduce(vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Res {
-    req_args("reduce", &args, 3, span)?;
     let mut acc = args.pop().unwrap_or_default();
     let (list, f) = list_and_fn("reduce", args, span)?;
     for x in list {
@@ -217,7 +208,6 @@ pub(crate) fn b_all(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
 
 /// 40: flat(list) → 한 단계 펼친 리스트
 pub(crate) fn b_flat(_vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Res {
-    req_args("flat", &args, 1, span)?;
     let mut out = Vec::new();
     for x in list_arg("flat", args.swap_remove(0), span)? {
         match x {
@@ -230,15 +220,14 @@ pub(crate) fn b_flat(_vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Res {
 
 /// 41: enumerate(list) → [[i, 값], ...]
 pub(crate) fn b_enumerate(_vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Res {
-    req_args("enumerate", &args, 1, span)?;
+    let start = args.get(1).map_or(Ok(0), |v| int_of("enumerate", v, span))?;
     let list = list_arg("enumerate", args.swap_remove(0), span)?;
-    let pair = |(i, v)| VmValue::list(vec![VmValue::Int(i as i64), v]);
-    Ok(VmValue::list(list.into_iter().enumerate().map(pair).collect()))
+    let pair = |(i, v)| VmValue::list(vec![VmValue::Int(i), v]);
+    Ok(VmValue::list((start..).zip(list).map(pair).collect()))
 }
 
 /// 42: zip(a, b) → [[a0, b0], ...] (짧은 쪽 길이까지)
 pub(crate) fn b_zip(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
-    req_args("zip", &args, 2, span)?;
     let (a, b) = (list_ref("zip", &args[0], span)?, list_ref("zip", &args[1], span)?);
     let pair = |(x, y): (&VmValue, &VmValue)| VmValue::list(vec![x.clone(), y.clone()]);
     Ok(VmValue::list(a.iter().zip(b).map(pair).collect()))
@@ -246,7 +235,6 @@ pub(crate) fn b_zip(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
 
 /// 43: sum(list) → 숫자
 pub(crate) fn b_sum(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
-    req_args("sum", &args, 1, span)?;
     let (mut ints, mut floats, mut has_float) = (0i64, 0.0f64, false);
     for v in list_ref("sum", &args[0], span)? {
         match v {
@@ -263,9 +251,11 @@ pub(crate) fn b_sum(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
 
 /// 58: slice(seq, start, end) — 범위 밖은 잘라내고 음수는 0으로 본다 (음수 인덱스는 문법 xs[a:b]에서)
 pub(crate) fn b_slice(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
-    req_args("slice", &args, 3, span)?;
     let from = VmValue::Int(int_of("slice", &args[1], span)?.max(0));
-    let to = VmValue::Int(int_of("slice", &args[2], span)?.max(0));
+    let to = match args.get(2) {
+        None | Some(VmValue::Nil) => VmValue::Nil,
+        Some(v) => VmValue::Int(int_of("slice", v, span)?.max(0)),
+    };
     match &args[0] {
         VmValue::List(_) | VmValue::Str(_) | VmValue::Bytes(_) => slice(&args[0], &from, &to),
         other => Err(wrong("slice", "List/Str/Bytes", other, span)),
@@ -274,17 +264,15 @@ pub(crate) fn b_slice(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
 
 /// 59: has(map, key) → Bool
 pub(crate) fn b_has(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
-    req_args("has", &args, 2, span)?;
     match &args[0] {
         VmValue::Map(m) => Ok(VmValue::Bool(map_lookup(m, &args[1])?.is_some())),
         other => Err(wrong("has", "Map", other, span)),
     }
 }
 
-/// 60: get(map, key, default)
+/// 60: get(map, key[, default]) — default를 생략하면 nil
 pub(crate) fn b_get(_vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Res {
-    req_args("get", &args, 3, span)?;
-    let default = args.pop().unwrap_or_default();
+    let default = if args.len() > 2 { args.pop().unwrap_or_default() } else { VmValue::Nil };
     match &args[0] {
         VmValue::Map(m) => Ok(map_lookup(m, &args[1])?.cloned().unwrap_or(default)),
         other => Err(wrong("get", "Map", other, span)),
@@ -293,7 +281,6 @@ pub(crate) fn b_get(_vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Res {
 
 /// 61: merge(a, b) → 새 맵 (겹치면 b)
 pub(crate) fn b_merge(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
-    req_args("merge", &args, 2, span)?;
     let mut it = args.into_iter();
     let (Some(VmValue::Map(mut a)), Some(VmValue::Map(b))) = (it.next(), it.next()) else {
         return Err(RuntimeError::new("merge: 두 인자 모두 Map이어야 함", span));
@@ -307,7 +294,6 @@ pub(crate) fn b_merge(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
 
 /// 63: index_of(list, x) → 첫 인덱스 또는 -1
 pub(crate) fn b_index_of(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
-    req_args("index_of", &args, 2, span)?;
     let i = list_ref("index_of", &args[0], span)?.iter().position(|e| vm_eq(e, &args[1]));
     Ok(VmValue::Int(i.map_or(-1, |i| i as i64)))
 }
@@ -326,7 +312,6 @@ pub(crate) fn b_sort_by(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res {
 
 /// 73: unique(list) → 순서를 지키며 중복 제거
 pub(crate) fn b_unique(_vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Res {
-    req_args("unique", &args, 1, span)?;
     let mut list = list_arg("unique", args.swap_remove(0), span)?;
     let mut seen = Seen::default();
     list.retain(|v| seen.add(v));
@@ -335,7 +320,6 @@ pub(crate) fn b_unique(_vm: &mut Vm, mut args: Vec<VmValue>, span: Span) -> Res 
 
 /// 리스트 두 개를 받는 집합 연산: a 뒤에 (필요하면) b를 이어, 처음 보는 값 중 keep인 것만 남긴다.
 fn set_op(name: &str, args: &[VmValue], with_b: bool, keep: impl Fn(&VmValue, &Seen) -> bool, span: Span) -> Res {
-    req_args(name, args, 2, span)?;
     let (a, b) = (list_ref(name, &args[0], span)?, list_ref(name, &args[1], span)?);
     let in_b = Seen::of(b);
     let mut seen = Seen::default();

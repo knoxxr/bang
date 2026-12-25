@@ -16,13 +16,32 @@ pub(crate) fn b_print(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmV
 
 /// 1: str(x)
 pub(crate) fn b_str(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("str", &args, 1, span)?;
     Ok(VmValue::str(deep_resolve(args[0].clone(), span)?.to_string()))
 }
 
-/// 2: int(x)
+/// 2: int(x) · int(글자, 진법)
 pub(crate) fn b_int(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("int", &args, 1, span)?;
+    if let Some(base) = args.get(1) {
+        let s = str_arg("int", &args[0], span)?;
+        let base = match int_of("int", base, span)? {
+            b @ 2..=36 => b as u32,
+            b => {
+                let m = format!("int(): 진법은 2~36이어야 함, {b} 발견");
+                return Err(RuntimeError::new(m, span).with_kind(kind::ARGUMENT));
+            }
+        };
+        let digits = s.trim();
+        let prefix = match base {
+            2 => "0b",
+            8 => "0o",
+            16 => "0x",
+            _ => "",
+        };
+        let digits = digits.strip_prefix(prefix).unwrap_or(digits);
+        return i64::from_str_radix(digits, base)
+            .map(VmValue::Int)
+            .map_err(|_| RuntimeError::new(format!("int 변환 실패: '{s}' ({base}진법)"), span));
+    }
     match &args[0] {
         VmValue::Int(n) => Ok(VmValue::Int(*n)),
         VmValue::Float(n) => Ok(VmValue::Int(*n as i64)),
@@ -38,7 +57,6 @@ pub(crate) fn b_int(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmVa
 
 /// 3: float(x)
 pub(crate) fn b_float(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("float", &args, 1, span)?;
     match &args[0] {
         VmValue::Float(n) => Ok(VmValue::Float(*n)),
         VmValue::Int(n) => Ok(VmValue::Float(*n as f64)),
@@ -52,14 +70,12 @@ pub(crate) fn b_float(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<Vm
 }
 
 /// 4: bool(x)
-pub(crate) fn b_bool(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("bool", &args, 1, span)?;
+pub(crate) fn b_bool(_vm: &mut Vm, args: Vec<VmValue>, _span: Span) -> Result<VmValue, RuntimeError> {
     Ok(VmValue::Bool(args[0].is_truthy()))
 }
 
 /// 5: len(x)
 pub(crate) fn b_len(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("len", &args, 1, span)?;
     match &args[0] {
         VmValue::List(v) => Ok(VmValue::Int(v.len() as i64)),
         VmValue::Str(s) => Ok(VmValue::Int(s.char_len() as i64)),
@@ -70,14 +86,12 @@ pub(crate) fn b_len(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmVa
 }
 
 /// 6: type(x)
-pub(crate) fn b_type(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("type", &args, 1, span)?;
+pub(crate) fn b_type(_vm: &mut Vm, args: Vec<VmValue>, _span: Span) -> Result<VmValue, RuntimeError> {
     Ok(VmValue::str(args[0].type_name().to_string()))
 }
 
 /// 123: assert_eq(actual, expected) — 같지 않으면 두 값을 보여 주는 에러 (Phase 49, `bang test`용).
 pub(crate) fn b_assert_eq(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("assert_eq", &args, 2, span)?;
     let actual = deep_resolve(args[0].clone(), span)?;
     let expected = deep_resolve(args[1].clone(), span)?;
     if vm_eq(&actual, &expected) {
@@ -93,9 +107,6 @@ pub(crate) fn b_assert_eq(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Resul
 
 /// 18: assert(cond[, message])
 pub(crate) fn b_assert(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    if args.is_empty() {
-        return Err(RuntimeError::new("assert: 인자 필요", span));
-    }
     if !args[0].is_truthy() {
         let msg = args.get(1).map(|v| format!("{v}")).unwrap_or_default();
         return Err(RuntimeError::new(
@@ -118,9 +129,6 @@ pub(crate) fn b_exit(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmV
 
 /// 54: input(prompt?) → Str
 pub(crate) fn b_input(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    if args.len() > 1 {
-        return Err(RuntimeError::new("input(): 인자 0 또는 1개 필요", span));
-    }
     if let Some(prompt) = args.first() {
         print!("{prompt}");
         use std::io::Write;
@@ -164,7 +172,6 @@ pub(crate) fn b_args(_vm: &mut Vm, _args: Vec<VmValue>, _span: Span) -> Result<V
 
 /// 57: import(spec) → 모듈의 최상위 이름들을 담은 맵 (한 작업 안에서 같은 모듈은 하나)
 pub(crate) fn b_import(vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("import", &args, 1, span)?;
     let spec = str_arg("import", &args[0], span)?;
     // 상대 경로·바레 이름은 import를 쓴 파일의 디렉터리 기준
     let base = vm.frames.last().and_then(|f| f.closure.func.src_dir.clone());

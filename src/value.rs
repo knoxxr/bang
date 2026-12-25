@@ -11,7 +11,7 @@ use std::cell::UnsafeCell;
 use std::fmt;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::future::VmFuture;
 use crate::lexer::token::Span;
@@ -313,7 +313,7 @@ pub enum VmValue {
     Channel(Arc<BangChannel>),
     Future(Arc<VmFuture>),
     TcpListener(Arc<std::net::TcpListener>),
-    TcpConn(Arc<Mutex<std::net::TcpStream>>),
+    TcpConn(Arc<crate::conn::Conn>),
     /// `type` 선언의 이름을 값으로 쓴 것 (불변)
     Type(Arc<TypeDef>),
 }

@@ -4,14 +4,12 @@ use super::prelude::*;
 
 /// 117: bytes_from_str(s) → Bytes (UTF-8 인코딩)
 pub(crate) fn b_bytes_from_str(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("bytes_from_str", &args, 1, span)?;
     let s = str_arg("bytes_from_str", &args[0], span)?;
     Ok(VmValue::Bytes(Arc::new(s.as_bytes().to_vec())))
 }
 
 /// 118: bytes_to_str(b) → Str (유효한 UTF-8이 아니면 에러)
 pub(crate) fn b_bytes_to_str(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("bytes_to_str", &args, 1, span)?;
     let b = bytes_arg("bytes_to_str", &args[0], span)?;
     let s = std::str::from_utf8(b)
         .map_err(|e| RuntimeError::new(format!("bytes_to_str(): 유효한 UTF-8이 아님 ({e})"), span))?;
@@ -20,14 +18,12 @@ pub(crate) fn b_bytes_to_str(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Re
 
 /// 119: bytes_from_hex(s) → Bytes ("48656c6c6f", 대소문자 무관)
 pub(crate) fn b_bytes_from_hex(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("bytes_from_hex", &args, 1, span)?;
     let s = str_arg("bytes_from_hex", &args[0], span)?;
     Ok(VmValue::Bytes(Arc::new(hex_decode(s, span)?)))
 }
 
 /// 120: bytes_to_hex(b) → Str (소문자)
 pub(crate) fn b_bytes_to_hex(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("bytes_to_hex", &args, 1, span)?;
     let b = bytes_arg("bytes_to_hex", &args[0], span)?;
     let mut out = String::with_capacity(b.len() * 2);
     for x in b {

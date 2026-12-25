@@ -594,11 +594,3 @@ pub(crate) fn as_int(v: &VmValue, span: Span) -> Res<i64> {
         }
     }
 }
-
-pub(crate) fn req_args(name: &str, args: &[VmValue], n: usize, span: Span) -> Res<()> {
-    if args.len() != n {
-        return Err(RuntimeError::new(format!("{name}(): {n}개 인자 필요, {}개 전달", args.len()), span)
-            .with_kind(kind::ARGUMENT));
-    }
-    Ok(())
-}

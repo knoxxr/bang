@@ -4,7 +4,6 @@ use super::prelude::*;
 
 /// 77: regex_match(s, pat) → Bool
 pub(crate) fn b_regex_match(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("regex_match", &args, 2, span)?;
     let s = str_arg("regex_match", &args[0], span)?;
     let pat = str_arg("regex_match", &args[1], span)?;
     let re = compile_regex(pat, span)?;
@@ -13,7 +12,6 @@ pub(crate) fn b_regex_match(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Res
 
 /// 78: regex_find(s, pat) → 첫 매치 문자열 또는 nil
 pub(crate) fn b_regex_find(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("regex_find", &args, 2, span)?;
     let s = str_arg("regex_find", &args[0], span)?;
     let pat = str_arg("regex_find", &args[1], span)?;
     let re = compile_regex(pat, span)?;
@@ -26,7 +24,6 @@ pub(crate) fn b_regex_find(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Resu
 
 /// 79: regex_find_all(s, pat) → List of 매치 문자열
 pub(crate) fn b_regex_find_all(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("regex_find_all", &args, 2, span)?;
     let s = str_arg("regex_find_all", &args[0], span)?;
     let pat = str_arg("regex_find_all", &args[1], span)?;
     let re = compile_regex(pat, span)?;
@@ -38,7 +35,6 @@ pub(crate) fn b_regex_find_all(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> 
 
 /// 80: regex_replace(s, pat, repl) → 치환된 문자열
 pub(crate) fn b_regex_replace(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("regex_replace", &args, 3, span)?;
     let s = str_arg("regex_replace", &args[0], span)?;
     let pat = str_arg("regex_replace", &args[1], span)?;
     let repl = str_arg("regex_replace", &args[2], span)?;
@@ -49,7 +45,6 @@ pub(crate) fn b_regex_replace(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> R
 
 /// 81: regex_groups(s, pat) → [전체매치, g1, g2, ...] 또는 nil
 pub(crate) fn b_regex_groups(_vm: &mut Vm, args: Vec<VmValue>, span: Span) -> Result<VmValue, RuntimeError> {
-    req_args("regex_groups", &args, 2, span)?;
     let s = str_arg("regex_groups", &args[0], span)?;
     let pat = str_arg("regex_groups", &args[1], span)?;
     let re = compile_regex(pat, span)?;

@@ -166,7 +166,7 @@ fn test_http_timeout_option() {
         &format!(
             r#"
 let u = "http://127.0.0.1:{port}/slow"
-try {{ http_request("GET", u, nil, nil, {{"timeout_ms": 300}}) }} catch e {{ print(e.kind, ends_with(e.message, "응답 대기 시간 초과 (300ms — 옵션 timeout_ms로 늘릴 수 있음)")) }}
+try {{ http_request("GET", u, nil, nil, {{"timeout_ms": 300}}) }} catch e {{ print(e.kind, ends_with(e.message, "대기 시간 초과 (300ms, 옵션 timeout_ms로 늘릴 수 있음)")) }}
 print(http_request("GET", u, nil, nil, {{"timeout_ms": 5000}}).body)
 print(http_request("GET", u, nil, nil, {{"timeout_ms": 0}}).body)
 print(http_get(u).body)
@@ -175,7 +175,7 @@ print(http_get(u).body)
         &[],
     );
     assert!(ok, "{err}");
-    assert_eq!(out, "io true\nslow\nslow\nslow\n");
+    assert_eq!(out, "timeout true\nslow\nslow\nslow\n");
 }
 
 #[test]

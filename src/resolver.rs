@@ -333,7 +333,11 @@ impl Resolver {
                     state: VarState::Defined,
                     used: true,
                     span: Span::new(0, 0),
-                    arity: b.arity.map(|n| Arity { min: n, max: Some(n), names: None }),
+                    arity: Some(Arity {
+                        min: b.min as usize,
+                        max: (b.max != crate::stdlib::MANY).then_some(b.max as usize),
+                        names: None,
+                    }),
                 },
             ));
         }
